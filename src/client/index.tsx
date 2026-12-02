@@ -501,7 +501,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   const [loadError, setLoadError] = useState('');
   const [dynModels, setDynModels] = useState<Record<string, Array<{ value: string; label?: string }>>>({});
   const [presetRoster, setPresetRoster] = useState<{ defaultId?: string; presets: Array<{ id: string; name?: string; trust?: string }> }>({ presets: [] });
-  const [providers, setProviders] = useState<Array<{ id: string; name?: string; models?: string[] }>>([]);
+  const [providers, setProviders] = useState<Array<{ id: string; name?: string; models?: string[]; model_info?: Record<string, { efforts?: string[]; defaultEffort?: string }> }>>([]);
   const [updateInfo, setUpdateInfo] = useState<any>(null);
   // Labels are built at render, not at fetch, so they follow a locale switch.
   // A shipped preset's file carries its Chinese name only; the host localizes
@@ -520,7 +520,10 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   ], [providers, copy]);
   const modelOptions = useCallback((providerId: string) => {
     const provider = providers.find((p) => p.id === providerId);
-    return [{ value: '', label: copy.routeDefault }, ...(provider?.models ?? []).map((m) => ({ value: m, label: m }))];
+    return [{ value: '', label: copy.routeDefault }, ...(provider?.models ?? []).map((m) => {
+      const efforts = provider?.model_info?.[m]?.efforts ?? [];
+      return { value: m, label: efforts.length === 0 ? m : `${m} · @${efforts.join('/')}` };
+    })];
   }, [providers, copy]);
   const [notice, setNotice] = useState('');
   const configSaveQueue = useRef<Promise<unknown>>(Promise.resolve());

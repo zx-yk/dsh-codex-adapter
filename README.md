@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code>0.2.5</code> &middot; Requires DSH to be running (hub mode)</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code>0.2.5</code> &middot; Requires DSH 0.2.2-rc.1+ running (hub mode)</sub>
 </p>
 
 <p align="center">
@@ -32,6 +32,12 @@
   <img src="./docs/images/settings-integrations.png" alt="DSH Adapter — integrations tab" width="100%" />
 </p>
 <p align="center"><sub>Settings &rarr; DSH Adapter &rarr; Integrations: one row per host, with a status dot and an inline result for every action.</sub></p>
+
+> Compatibility: tested against DSH `0.2.2-rc.5`. Older hosts keep ordinary dispatch but may not expose `agents.resume` / `agent.steer`, so `dsh_worker_continue` and `dsh_worker_message` fail closed. See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+
+## Worker sessions
+
+Hub workers are DSH agent sessions: `dsh_worker_continue`, `dsh_worker_message`, `dsh_worker_log` and opt-in leases are documented in [docs/WORKER_SESSIONS.md](docs/WORKER_SESSIONS.md).
 
 ## Why DSH Adapter
 

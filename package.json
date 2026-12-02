@@ -47,6 +47,7 @@
     "react-dom": "^18.0.0"
   },
   "dshHostRuntime": {
+    "testedHost": "0.2.2-rc.5",
     "_comment": "Documentation only - these @deepseek-ai/* packages are provided by the DSH HOST at runtime (worker.cordis.yml composition + host profile), never by this package. They were peerDependencies in <=0.1.0-rc.2, but npm 7+ auto-installs peers (optional ones included when placeable), and the pinned versions ERESOLVE against the host newer transitive tree (issue #3): a plain npm install of @zoraxylia/dsh-codex-adapter failed. Keep these pins in sync with the DSH version this release is tested against (README badge).",
     "@deepseek-ai/dsh-agent": "0.1.0-rc.6",
     "@deepseek-ai/dsh-agent-presets": "0.1.0-rc.6",

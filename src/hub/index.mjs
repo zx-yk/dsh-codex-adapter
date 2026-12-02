@@ -1500,9 +1500,10 @@ export async function apply(ctx) {
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         try {
           const cfg = hub.getConfig();
-          const [{ readHubToken }, { getCwdLocks }] = await Promise.all([
+          const [{ readHubToken }, { getCwdLocks }, { hostCompatibility, hostVersionFromContext }] = await Promise.all([
             import('../hub-token.mjs'),
             import('../cwd-lock.mjs'),
+            import('../compat.mjs'),
           ]);
           return sendJson(res, 200, {
             ok: true,
@@ -1511,6 +1512,7 @@ export async function apply(ctx) {
             temp: prepareSandboxTemp(),
             hub_reachable: true,
             hub_token_configured: readHubToken() !== '',
+            host: hostCompatibility(hostVersionFromContext(ctx)),
             jobs: hub.jobs.size,
             workspace_locks: getCwdLocks(),
           });
