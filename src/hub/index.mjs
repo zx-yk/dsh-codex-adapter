@@ -168,6 +168,7 @@ export class WorkerRegistry {
       eventSeq: job.eventSeq ?? 0, events: (job.events ?? []).slice(-12),
       disposing: job.disposing === true,
       continued_from: job.continued_from ?? null,
+      failure_kind: job.failureKind ?? null,
       messages: job.messages ?? { delivered: 0, pending: 0, refused: 0 },
       lease_expires_at: job.lease === undefined ? null : new Date(job.lease.expiresAt).toISOString(),
       ...(job.questions === undefined ? {} : { questions: job.questions }),
@@ -468,7 +469,10 @@ export class WorkerRegistry {
         job.result = job.lastText ?? '';
         job.status = job.stopReason === 'completed' ? 'done' : 'failed';
       }
-      if (job.status === 'failed' && !job.error) job.error = `turn ended: ${job.stopReason ?? 'unknown'}`;
+      if (job.status === 'failed') {
+        job.failureKind = job.failureKind ?? (job.stopReason === 'aborted' ? 'cancelled' : 'turn_failed');
+        if (!job.error) job.error = `turn ended: ${job.stopReason ?? 'unknown'}`;
+      }
       await this.ctx.sessions.flush(handle.agent.session);
       // Keep the agent warm for dsh_worker_continue; scheduleIdleRelease()
       // disposes it after the configured idle window.
@@ -477,6 +481,7 @@ export class WorkerRegistry {
     job.promise = run()
       .catch(async (err) => {
         if (job.status === 'running') job.status = 'failed';
+        job.failureKind = job.failureKind ?? 'agent_error';
         job.error = job.error ?? (err?.message ?? String(err));
         // A throw after agents.create (e.g. sessions.flush) must still
         // unregister the agent; the normal path disposes explicitly, but the
@@ -623,11 +628,15 @@ export class WorkerRegistry {
         job.result = job.lastText ?? '';
         job.status = job.stopReason === 'completed' ? 'done' : 'failed';
       }
-      if (job.status === 'failed' && !job.error) job.error = `turn ended: ${job.stopReason ?? 'unknown'}`;
+      if (job.status === 'failed') {
+        job.failureKind = job.failureKind ?? (job.stopReason === 'aborted' ? 'cancelled' : 'turn_failed');
+        if (!job.error) job.error = `turn ended: ${job.stopReason ?? 'unknown'}`;
+      }
       await this.ctx.sessions.flush(handle.agent.session);
     };
     job.promise = run().catch((err) => {
       if (job.status === 'running') job.status = 'failed';
+      job.failureKind = job.failureKind ?? 'agent_error';
       job.error = job.error ?? (err?.message ?? String(err));
     }).finally(() => {
       job.endedAt = new Date().toISOString();
@@ -656,10 +665,11 @@ export class WorkerRegistry {
       : DEFAULT_STALL_SECONDS;
     const now = Date.now();
     for (const job of this.jobs.values()) {
-      const expiry = job.lease && now > job.lease.expiresAt ? 'lease expired: dispatcher stopped polling' : null;
-      const problem = expiry ? { reason: expiry } : jobProblem(job, now, stall);
+      const expiry = job.lease && now > job.lease.expiresAt ? { kind: 'lease', reason: 'lease expired: dispatcher stopped polling' } : null;
+      const problem = expiry ?? jobProblem(job, now, stall);
       if (!problem) continue;
       job.status = 'failed';
+      job.failureKind = problem.kind ?? 'unknown';
       job.error = problem.reason;
       job.endedAt = new Date().toISOString();
       // Keep the cwd lock until the runtime has actually stopped: a status
@@ -743,6 +753,7 @@ export class WorkerRegistry {
     if (job.status === 'running') {
       job.status = 'cancelled';
       job.stopReason = 'cancelled';
+      job.failureKind = 'cancelled';
       job.error = 'cancelled by request';
       job.endedAt = new Date().toISOString();
       job.disposing = true;
