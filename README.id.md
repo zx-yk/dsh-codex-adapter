@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Rilis plugin saat ini: <code>0.2.3</code> &middot; Diuji dengan DSH <code>0.1.1-rc.1</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Rilis plugin saat ini: <code>0.2.4</code> &middot; Diuji dengan DSH <code>0.1.1-rc.1</code></sub>
 </p>
 
 <p align="center">
