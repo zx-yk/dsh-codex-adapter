@@ -371,9 +371,19 @@ server.registerTool('dsh_worker_config', {
     ? null
     : Object.fromEntries(available.map((p) => [p.id, p.models ?? []]));
   const sessionView = Object.fromEntries(SESSION_KEYS.map((key) => [key, sessionConfig[key]]));
+  // config.json seeds new sessions; a running MCP session keeps its in-memory
+  // defaults. Surface the mismatch instead of silently dispatching old routes.
+  const fileConfig = readGlobalConfig();
+  const configDrift = SESSION_KEYS
+    .filter((key) => fileConfig[key] !== undefined && JSON.stringify(fileConfig[key]) !== JSON.stringify(sessionConfig[key]))
+    .map((key) => ({ key, session: sessionConfig[key], file: fileConfig[key] }));
   return text({
     ...sessionView,
     hub_reachable: reachable,
+    ...(configDrift.length === 0 ? {} : {
+      config_drift: configDrift,
+      config_drift_note: 'config.json differs from this running MCP session. File changes only seed new sessions; restart the host session or set the value here to apply it now.',
+    }),
     bindings,
     available_providers: available,
     available_models: availableModels,

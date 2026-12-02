@@ -1471,12 +1471,19 @@ export async function apply(ctx) {
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         try {
           const cfg = hub.getConfig();
+          const [{ readHubToken }, { getCwdLocks }] = await Promise.all([
+            import('../hub-token.mjs'),
+            import('../cwd-lock.mjs'),
+          ]);
           return sendJson(res, 200, {
             ok: true,
             hub_url: cfg.hub_url,
             mode: cfg.mode,
             temp: prepareSandboxTemp(),
             hub_reachable: true,
+            hub_token_configured: readHubToken() !== '',
+            jobs: hub.jobs.size,
+            workspace_locks: getCwdLocks(),
           });
         } catch (err) {
           return sendJson(res, 500, { ok: false, error: err?.message ?? String(err) });
