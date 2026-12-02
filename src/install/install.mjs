@@ -453,9 +453,11 @@ export async function installClaudeCode({ home = homedir(), statusline = false }
   }
   let cliFailed = false;
   try {
-    const { execSync } = await import('node:child_process');
-    const run = (cmd) => execSync(cmd, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
-    try { run(`claude plugin marketplace add ${JSON.stringify(mpDir)}`); actions.push('cli: marketplace registered'); }
+    const { exec } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const run = promisify(exec);
+    const opts = { encoding: 'utf8', timeout: 120_000 };
+    try { await run(`claude plugin marketplace add ${JSON.stringify(mpDir)}`, opts); actions.push('cli: marketplace registered'); }
     catch (err) {
       // Re-adding an existing marketplace is the expected no-op; anything else
       // is a real failure (a missing or invalid manifest, say) and must be said
@@ -468,8 +470,8 @@ export async function installClaudeCode({ home = homedir(), statusline = false }
     // `plugin install` on an already-installed plugin is a no-op and leaves a
     // stale snapshot in ~/.claude/plugins/cache — uninstall first so an update
     // always re-copies the current code.
-    try { run(`claude plugin uninstall ${PLUGIN_KEY}`); } catch {}
-    run(`claude plugin install ${PLUGIN_KEY} --scope user -y`);
+    try { await run(`claude plugin uninstall ${PLUGIN_KEY}`, opts); } catch {}
+    await run(`claude plugin install ${PLUGIN_KEY} --scope user -y`, opts);
     actions.push(`cli: plugin snapshot refreshed (${PLUGIN_KEY})`);
   } catch (err) {
     cliFailed = true;
@@ -949,10 +951,12 @@ export async function uninstallClaudeCode({ home = homedir() } = {}) {
   }
   const cliErrors = [];
   try {
-    const { execSync } = await import('node:child_process');
-    const run = (cmd) => execSync(cmd, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
+    const { exec } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const run = promisify(exec);
+    const opts = { encoding: 'utf8', timeout: 120_000 };
     for (const cmd of ['claude plugin uninstall ' + PLUGIN_KEY, 'claude plugin marketplace remove ' + MARKETPLACE_NAME]) {
-      try { run(cmd); } catch (err) {
+      try { await run(cmd, opts); } catch (err) {
         const msg = String(err?.stdout ?? '') + String(err?.stderr ?? '') + String(err?.message ?? err);
         cliErrors.push(msg.replace(/\s+/g, ' ').trim().slice(0, 160));
       }
