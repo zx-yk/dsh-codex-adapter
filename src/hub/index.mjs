@@ -186,7 +186,7 @@ export class WorkerRegistry {
     // Persist each terminal job exactly once; the live board forgets on restart.
     this.recorded ??= readHistoryIds();
     for (const job of jobs) {
-      if (!HISTORY_TERMINAL.has(job.status) || this.recorded.has(job.id)) continue;
+      if (!HISTORY_TERMINAL.has(job.status) || !job.endedAt || this.recorded.has(job.id)) continue;
       try { appendHistory(job); this.recorded.add(job.id); } catch { /* history is best-effort */ }
     }
   }
@@ -426,11 +426,12 @@ export class WorkerRegistry {
           if (presets !== undefined) await presets.mount(agentCtx, presetId);
           // Nobody attends a worker session, so a question would wait forever
           // (#13). Claim this agent's requests ahead of the Web answerer.
-          installWorkerQuestionHandoff(agentCtx, job, () => this.publish());
+          installWorkerQuestionHandoff(agentCtx, job, () => this.publish(), () => this.sessionJobs.get(sessionId) ?? job);
           agentCtx.on('session/event', onEvent);
           agentCtx.on('agent/error', (payload) => {
+            const target = this.sessionJobs.get(sessionId) ?? job;
             const err = payload?.error;
-            if (job.status !== 'needs_input') job.error = err?.message ?? String(err);
+            if (target.status !== 'needs_input') target.error = err?.message ?? String(err);
           });
         },
       });
@@ -493,6 +494,7 @@ export class WorkerRegistry {
       .finally(() => {
         job.endedAt = new Date().toISOString();
         job.currentTool = null;
+        delete job.lease;
         if (job.status === 'cancelled') job.disposing = false;
         this.publish();
         this.scheduleIdleRelease(job);
@@ -586,6 +588,8 @@ export class WorkerRegistry {
   }
 
   async startContinuation(previous, text, timeoutSeconds) {
+    const holder = [...this.jobs.values()].find((j) => j.id !== previous.id && j.status === 'running' && j.cwd === previous.cwd);
+    if (holder) throw new Error(`workspace ${previous.cwd} is already held by running job ${holder.id}; refusing a second writer`);
     const newId = `hub-${this.nextId++}-${process.pid.toString(36)}-${Date.now().toString(36)}`;
     const timeout = Number(timeoutSeconds) > 0 ? Number(timeoutSeconds) : (Number(previous.timeoutSeconds) > 0 ? Number(previous.timeoutSeconds) : 1800);
     const job = {
@@ -613,13 +617,22 @@ export class WorkerRegistry {
           agentOptions: { provider: previous.provider, model: previous.model, ...(previous.effort === undefined ? {} : { reasoningEffort: previous.effort }) },
           setup: async (agentCtx) => {
             installModelSelection(agentCtx, { current: { provider: previous.provider, model: previous.model, reasoningEffort: previous.effort }, assembled: undefined });
-            installWorkerQuestionHandoff(agentCtx, job, () => this.publish());
+            installWorkerQuestionHandoff(agentCtx, job, () => this.publish(), () => this.sessionJobs.get(previous.sessionId) ?? job);
             agentCtx.on('session/event', (_session, event) => this.trackEvent(previous.sessionId, event));
+            agentCtx.on('agent/error', (payload) => {
+              const target = this.sessionJobs.get(previous.sessionId) ?? job;
+              const err = payload?.error;
+              if (target.status !== 'needs_input') target.error = err?.message ?? String(err);
+            });
           },
         });
       }
       job.handle = handle;
-      if (job.status !== 'running') { await handle.dispose().catch(() => {}); return; }
+      try {
+        const approval = this.ctx.get?.('approval') ?? this.ctx.approval;
+        approval?.setPolicy?.(handle.agent, 'never');
+      } catch { /* older hosts */ }
+      if (job.status !== 'running') { await handle.dispose().catch(() => {}); job.handle = null; return; }
       await handle.agent.whenIdle();
       if (job.status !== 'running') return;
       handle.agent.followup(userMessage(text));
@@ -641,6 +654,7 @@ export class WorkerRegistry {
     }).finally(() => {
       job.endedAt = new Date().toISOString();
       job.currentTool = null;
+      delete job.lease;
       previous.continueOpen = false;
       if (job.status === 'cancelled') job.disposing = false;
       this.publish();
@@ -665,7 +679,7 @@ export class WorkerRegistry {
       : DEFAULT_STALL_SECONDS;
     const now = Date.now();
     for (const job of this.jobs.values()) {
-      const expiry = job.lease && now > job.lease.expiresAt ? { kind: 'lease', reason: 'lease expired: dispatcher stopped polling' } : null;
+      const expiry = job.status === 'running' && job.lease && now > job.lease.expiresAt ? { kind: 'lease', reason: 'lease expired: dispatcher stopped polling' } : null;
       const problem = expiry ?? jobProblem(job, now, stall);
       if (!problem) continue;
       job.status = 'failed';
@@ -725,6 +739,9 @@ export class WorkerRegistry {
     if (!job) return undefined;
     if (job.status !== 'running') return job;
     if (job.lease) job.lease.expiresAt = Date.now() + job.lease.seconds * 1000;
+    const leaseTimer = job.lease ? setInterval(() => {
+      if (job.status === 'running' && job.lease) job.lease.expiresAt = Date.now() + job.lease.seconds * 1000;
+    }, Math.max(1000, Math.min(30_000, Math.floor(job.lease.seconds * 1000 / 3)))) : null;
     let timer;
     let resolveWaiter;
     const waiter = new Promise((res) => { resolveWaiter = res; job.waiters.push(res); });
@@ -740,6 +757,7 @@ export class WorkerRegistry {
       // behind: one is an event-loop handle, the other grows the job's waiter
       // list for as long as the job runs (every poll added one before).
       if (timer) clearTimeout(timer);
+      if (leaseTimer) clearInterval(leaseTimer);
       const at = job.waiters.indexOf(resolveWaiter);
       if (at !== -1) job.waiters.splice(at, 1);
     }
@@ -748,8 +766,9 @@ export class WorkerRegistry {
 
   async cancel(id) {
     const job = this.jobs.get(id);
-    if (job?._idleTimer) { clearTimeout(job._idleTimer); job._idleTimer = undefined; }
     if (!job) return undefined;
+    if (job.status !== 'running') { this.releaseIdle(job); return job; }
+    if (job._idleTimer) { clearTimeout(job._idleTimer); job._idleTimer = undefined; }
     if (job.status === 'running') {
       job.status = 'cancelled';
       job.stopReason = 'cancelled';
@@ -768,7 +787,7 @@ export class WorkerRegistry {
       } catch {}
       // A timed-out/rejected dispose is NOT proof the runtime stopped: keep
       // disposing=true so hubViewTerminal() cannot release the cwd lock.
-      if (hadHandle && disposed) job.disposing = false;
+      if (disposed) job.disposing = false;
       if (disposed) job.handle = null;
       this.publish();
       for (const w of job.waiters.splice(0)) w();
@@ -1120,10 +1139,14 @@ export async function apply(ctx) {
             pgid = parsePid(body.pgid);
             if (pgid === null) return sendJson(res, 400, { ok: false, error: 'pgid must be a positive integer' });
           }
-          const known = hub.jobs.get(jobId) ?? readMergedStatus({ excludeWriter: hub.shard.writer }).find((j) => j.id === jobId);
+          const live = hub.jobs.get(jobId);
+          const known = live ?? readMergedStatus({ excludeWriter: hub.shard.writer }).find((j) => j.id === jobId);
           if (!known) return sendJson(res, 404, { ok: false, error: 'no such job' });
-          if (known.status === 'running' || known.status === 'needs_input') return sendJson(res, 409, { ok: false, error: 'refusing to kill a running job through the orphan endpoint' });
-          if (known.pid !== undefined && known.pid !== null && known.pid !== pid) {
+          // A dead writer's last shard still says "running"; that is the ghost
+          // this endpoint exists for. Only live registry jobs are protected.
+          const ownerDead = live === undefined && known.originWriterAlive === false;
+          if (!ownerDead && (known.status === 'running' || known.status === 'needs_input')) return sendJson(res, 409, { ok: false, error: 'refusing to kill a running job through the orphan endpoint' });
+          if (!Number.isInteger(known.pid) || known.pid !== pid) {
             return sendJson(res, 409, { ok: false, error: 'pid does not match the recorded job pid' });
           }
           const result = await killWorkerProcess({ pid, pgid });

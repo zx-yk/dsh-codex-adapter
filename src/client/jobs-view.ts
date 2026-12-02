@@ -393,7 +393,7 @@ export function dueProcProbes(
 ): Array<{ id: string; pid: number; pgid: number | null }> {
   const out: Array<{ id: string; pid: number; pgid: number | null }> = [];
   for (const [id, g] of Object.entries(ghosts ?? {})) {
-    if (!g?.job || g.job.status !== 'orphaned') continue;
+    if (!g?.job || (g.job.status !== 'orphaned' && g.job.originWriterAlive !== false)) continue;
     const p = ghostPidOf(g.job);
     if (!p) continue;
     const at = probedAt?.[id];

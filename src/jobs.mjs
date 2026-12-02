@@ -19,7 +19,9 @@ const PACKAGED = /[\\/]node_modules[\\/]/.test(ROOT);
 const hubUrl = () => { try { return readGlobalConfig().hub_url; } catch { return 'the configured hub URL'; } };
 const CONFIG_DIR = join(homedir(), '.config', 'dsh-adapter');
 const STATUS_FILE = join(CONFIG_DIR, 'status.json');
-const RUNTIME_BIN = join(ROOT, 'node_modules', '.bin', 'dsh-jsonrpc-agent');
+const RUNTIME_BIN = process.platform === 'win32'
+  ? join(ROOT, 'node_modules', '@deepseek-ai', 'dsh-sdk-jsonrpc-demo', 'lib', 'bin.js')
+  : join(ROOT, 'node_modules', '.bin', 'dsh-jsonrpc-agent');
 const CORDIS = join(ROOT, 'worker.cordis.yml');
 
 export const TIERS = {
@@ -217,8 +219,8 @@ export async function startJob({ task, tier = 'flash', effort = 'max', cwd, maxT
 
     const harness = new DeepSeekHarness({
       launch: {
-        command: RUNTIME_BIN,
-        args: [CORDIS],
+        command: process.platform === 'win32' ? process.execPath : RUNTIME_BIN,
+        args: process.platform === 'win32' ? [RUNTIME_BIN, CORDIS] : [CORDIS],
         cwd: workspace,
         env: {
           ...process.env,

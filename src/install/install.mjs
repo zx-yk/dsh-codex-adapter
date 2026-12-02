@@ -254,6 +254,15 @@ export function applyGlobalConfigPatch(current, patch) {
     }
     next[k] = v;
   }
+  // A user-provided route clears the auto-discovery cache flag, so the hub
+  // treats it as an explicit pin instead of re-probing and overwriting it.
+  for (const tier of ['flash', 'pro']) {
+    const p = patch?.[`${tier}_provider`];
+    const m = patch?.[`${tier}_model`];
+    if (patch?.[`${tier}_auto`] === undefined && ((typeof p === 'string' && p.trim() !== '') || (typeof m === 'string' && m.trim() !== ''))) {
+      next[`${tier}_auto`] = false;
+    }
+  }
   return next;
 }
 
@@ -602,9 +611,12 @@ export function installCodex({ home = homedir(), scope, globalMcp = true } = {})
     const bak = backup(dest);
     if (bak) actions.push(`backup: ${bak}`);
     const launcher = resolveNodeLauncher();
-    const rendered = readFileSync(join(srcDir, f), 'utf8')
+    let rendered = readFileSync(join(srcDir, f), 'utf8')
       .replace(/command = "node"/, () => `command = ${tomlString(launcher.command)}`)
-      .replace(/^args = \[.*\]$/m, () => `args = [${tomlString(join(ROOT, 'src', 'server.mjs'))}]`);
+      .replace(/^args = \[.*\]$/m, () => `args = [${tomlString(join(ROOT, 'lib', 'server.mjs'))}]`);
+    if (launcher.env && Object.keys(launcher.env).length > 0) {
+      rendered += '\n[mcp_servers.dsh-adapter.env]\n' + Object.entries(launcher.env).map(([k, v]) => `${k} = ${tomlString(v)}`).join('\n') + '\n';
+    }
     writeAtomic(dest, rendered);
     actions.push(`role: ${dest}`);
   }
@@ -635,7 +647,7 @@ export function installCodex({ home = homedir(), scope, globalMcp = true } = {})
     const bak = backup(configFile);
     if (bak) actions.push(`backup: ${bak}`);
     const launcher = resolveNodeLauncher();
-    const next = upsertCodexMcp(before, join(ROOT, 'src', 'server.mjs'), launcher);
+    const next = upsertCodexMcp(before, join(ROOT, 'lib', 'server.mjs'), launcher);
     if (next !== before) {
       writeAtomic(configFile, next);
       actions.push(`mcp: registered dsh-adapter globally (launcher: ${launcher.source}, approve, 3600s) — restart Codex to load it`);

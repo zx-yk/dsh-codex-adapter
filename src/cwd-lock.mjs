@@ -26,7 +26,7 @@
 //     (hub.get after wait, dsh_worker_status purge, stale-check on acquire).
 
 import { resolve, join } from 'node:path';
-import { realpathSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync, openSync, closeSync } from 'node:fs';
+import { realpathSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync, openSync, closeSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 
@@ -45,8 +45,20 @@ function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (err) { return err?.code === 'EPERM'; }
 }
 function staleHolder(key) {
-  const holder = readLockFile(key);
-  if (!holder || !pidAlive(Number(holder.pid))) { try { unlinkSync(lockPath(key)); } catch (e) { if (e?.code !== 'ENOENT') try { rmSync(lockPath(key), { force: true }); } catch {} } return true; }
+  let raw;
+  try { raw = readFileSync(lockPath(key), 'utf8'); }
+  catch (err) { return err?.code === 'ENOENT'; }
+  let holder;
+  try { holder = JSON.parse(raw); } catch {
+    // A half-created lock (open succeeded, write failed/crashed) must not
+    // wedge the workspace forever. Give a live writer a short grace window,
+    // then reclaim the unreadable file.
+    try { return Date.now() - statSync(lockPath(key)).mtimeMs > 5000; } catch { return false; }
+  }
+  if (!holder || !pidAlive(Number(holder.pid))) {
+    try { unlinkSync(lockPath(key)); } catch (e) { if (e?.code !== 'ENOENT') try { rmSync(lockPath(key), { force: true }); } catch {} }
+    return true;
+  }
   return false;
 }
 function writeLockFile(key, holder) {
@@ -165,7 +177,7 @@ export function getCwdLocks() {
  * workspace during the disposal window.
  */
 export function hubViewTerminal(view) {
-  return Boolean(view) && view.status !== 'running' && view.disposing !== true;
+  return Boolean(view) && view.originWriterAlive !== false && view.status !== 'running' && view.disposing !== true;
 }
 
 /**

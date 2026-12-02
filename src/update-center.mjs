@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compareSemver } from './semver.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const REGISTRY = 'https://registry.npmjs.org';
@@ -22,22 +23,8 @@ export function installedVersion() {
   } catch { return null; }
 }
 
-/** Numeric semver-ish comparison; prerelease sorts before its release. */
-export function compareVersions(a, b) {
-  const parse = (v) => {
-    const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(String(v ?? ''));
-    return m ? { nums: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] ?? '' } : null;
-  };
-  const pa = parse(a), pb = parse(b);
-  if (!pa || !pb) return 0;
-  for (let i = 0; i < 3; i += 1) {
-    if (pa.nums[i] !== pb.nums[i]) return pa.nums[i] > pb.nums[i] ? 1 : -1;
-  }
-  if (pa.pre === pb.pre) return 0;
-  if (!pa.pre) return 1;
-  if (!pb.pre) return -1;
-  return pa.pre > pb.pre ? 1 : -1;
-}
+export { compareSemver };
+export const compareVersions = compareSemver;
 
 export function updateStatus({ current, npmTags = {}, npmVersions = {}, fetchedAt = Date.now() } = {}) {
   const latest = typeof npmTags.latest === 'string' ? npmTags.latest : null;

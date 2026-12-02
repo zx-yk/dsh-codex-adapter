@@ -4,22 +4,13 @@
 // and agent.steer are needed for cold continuation and live steering; older
 // hosts can still run ordinary dispatch but should fail those tools clearly.
 
+import { compareSemver } from './semver.mjs';
+
 export const TESTED_HOST = '0.2.2-rc.5';
 export const MIN_HOST = '0.2.2-rc.1';
 
-const parse = (value) => {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(String(value ?? ''));
-  return m ? { nums: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] ?? '' } : null;
-};
-
 export function compareHost(a, b) {
-  const pa = parse(a), pb = parse(b);
-  if (!pa || !pb) return null;
-  for (let i = 0; i < 3; i += 1) if (pa.nums[i] !== pb.nums[i]) return pa.nums[i] > pb.nums[i] ? 1 : -1;
-  if (pa.pre === pb.pre) return 0;
-  if (!pa.pre) return 1;
-  if (!pb.pre) return -1;
-  return pa.pre > pb.pre ? 1 : -1;
+  return compareSemver(a, b);
 }
 
 /**
@@ -32,7 +23,8 @@ export function hostCompatibility(version) {
   const status = version == null ? 'unknown'
     : cmpMin === null ? 'unknown'
       : cmpMin < 0 ? 'legacy'
-        : cmpTested >= 0 ? 'supported' : 'untested';
+        : cmpTested === 0 ? 'supported'
+          : cmpTested > 0 ? 'untested' : 'supported';
   return {
     version: version ?? null,
     tested: TESTED_HOST,
@@ -46,7 +38,7 @@ export function hostCompatibility(version) {
         ? 'Host version could not be read; compatibility is unknown and tools fail closed where the API is absent.'
         : status === 'untested'
           ? 'Host is newer than the tested build; ordinary dispatch is expected to work, but verify continue/message on this host.'
-          : 'Host matches the tested DSH build.',
+          : 'Host is within the supported range but older than the tested build; verify continue/message on this host.',
   };
 }
 

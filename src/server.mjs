@@ -38,7 +38,7 @@ const globalDefaults = readGlobalConfig();
 const SESSION_KEYS = [
   'enabled', 'default_tier', 'default_effort', 'mode', 'default_timeout_seconds',
   'tier_policy', 'escalate_on_failure', 'preset_flash', 'preset_pro',
-  'flash_provider', 'flash_model', 'pro_provider', 'pro_model', 'origin_depth_limit',
+  'flash_provider', 'flash_model', 'pro_provider', 'pro_model', 'flash_auto', 'pro_auto', 'origin_depth_limit',
 ];
 const sessionConfig = {
   enabled: true,
@@ -56,6 +56,8 @@ const sessionConfig = {
   flash_model: globalDefaults.flash_model ?? '',
   pro_provider: globalDefaults.pro_provider ?? '',
   pro_model: globalDefaults.pro_model ?? '',
+  flash_auto: globalDefaults.flash_auto === true,
+  pro_auto: globalDefaults.pro_auto === true,
   // WPC9: max worker→worker nesting depth before a dispatch is refused.
   origin_depth_limit: DEFAULT_ORIGIN_DEPTH_LIMIT,
 };
@@ -67,6 +69,9 @@ const sessionConfig = {
  * exactly how an install without DEEPSEEK_API_KEY kept failing.
  */
 function bindingForTier(tier) {
+  // An auto-discovered route is a cache entry written by the hub, not a user
+  // pin: forwarding it as explicit args would freeze a stale route forever.
+  if (sessionConfig[`${tier}_auto`] === true) return {};
   const pinned = [sessionConfig[`${tier}_provider`], sessionConfig[`${tier}_model`]]
     .some((v) => typeof v === 'string' && v.trim() !== '');
   return pinned ? resolveTierBinding(tier, sessionConfig) : {};
@@ -593,13 +598,18 @@ server.registerTool('dsh_worker_continue', {
     timeout_seconds: z.number().int().positive().max(7200).optional(),
   },
 }, async ({ job_id, text, timeout_seconds }) => {
+  if (!sessionConfig.enabled) return dispatchDisabled();
   if (!job_id.startsWith('hub-')) return text({ error: 'continuing is only supported for hub jobs' });
   if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  let lock = null;
   try {
+    const before = await hub.get(job_id, 0);
+    if (before?.cwd) lock = await acquireDispatchLock({ cwd: resolveWorkerCwd(before.cwd), backend: 'hub', mode: 'hub' });
     const view = await hub.continue(job_id, text, timeout_seconds);
+    if (lock && view?.id) updateCwdLockHolder({ cwd: resolveWorkerCwd(before.cwd), jobId: view.id });
     attachOrigin(view, view.id);
     return text(view);
-  } catch (err) { return text({ error: err?.message ?? String(err) }); }
+  } catch (err) { lock?.release?.(); return text({ error: err?.message ?? String(err) }); }
 });
 
 server.registerTool('dsh_worker_cancel', {

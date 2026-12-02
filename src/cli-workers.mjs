@@ -30,6 +30,7 @@
 // job.status stays "running"). dsh_worker_status surfaces liveness + activity.
 
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { resolve } from 'node:path';
 import { resolveProfile } from './worker-profiles.mjs';
 import { registerJob, publishStatus } from './jobs.mjs';
@@ -82,13 +83,14 @@ export function killGroup(child, {
  */
 export function createNdjsonLineReader(onLine) {
   let buf = '';
+  const decoder = new StringDecoder('utf8');
   const deliver = (line) => {
     const trimmed = line.trim();
     if (trimmed) onLine(trimmed);
   };
   return {
     feed(chunk) {
-      buf += chunk.toString();
+      buf += decoder.write(chunk);
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
         deliver(buf.slice(0, i));
@@ -97,6 +99,7 @@ export function createNdjsonLineReader(onLine) {
     },
     /** Deliver the remaining unterminated record (idempotent at EOF). */
     flush() {
+      buf += decoder.end();
       if (buf === '') return;
       const rest = buf;
       buf = '';
@@ -371,7 +374,7 @@ export async function startCliJob({ worker, task, cwd, timeoutMs = DEFAULT_TIMEO
   // Positive process-group id (detached spawn ⇒ pgid === pid); kill(-pgid)
   // signals the whole group. WPC14: the panel/proc-kill endpoint reads this
   // from job views and shard mirrors to offer killing an orphaned worker.
-  job.pgid = child.pid;
+  job.pgid = process.platform === 'win32' ? null : child.pid;
   // cancelJob() in jobs.mjs calls job.harness.close() — same interface as the
   // standalone DSH harness.
   job.harness = { child, close: async () => killGroupImpl(child) };
@@ -439,6 +442,8 @@ export async function startCliJob({ worker, task, cwd, timeoutMs = DEFAULT_TIMEO
       settle(job, { status: 'failed', stopReason: job._agyStatus });
     } else if (job._grokIsError) {
       settle(job, { status: 'failed', stopReason: 'error' });
+    } else if (job.error) {
+      settle(job, { status: 'failed', stopReason: job._stopReason ?? 'error', error: job.error });
     } else if (job.result != null && code === 0) {
       job.stopReason = job._stopReason ?? 'completed';
       settle(job, { status: 'done', stopReason: job.stopReason });

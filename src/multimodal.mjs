@@ -181,7 +181,16 @@ async function describeViaAgy(imagePath, question, model) {
 /** Shell-quote a value for interpolation into a custom command template. */
 const IS_WIN = process.platform === 'win32';
 function shq(s) {
-  if (IS_WIN) return '"' + String(s).replace(/"/g, '\\"') + '"';
+  if (IS_WIN) {
+    // cmd.exe has no backslash escape for a quote. Rather than build a string
+    // that can break out of the quoted argument and execute `&`, `|`, `>`,
+    // etc., reject values that cannot be passed safely through the template.
+    const value = String(s);
+    if (/["\r\n]/.test(value)) {
+      throw new Error('custom provider value contains characters that cannot be safely quoted for cmd.exe: ' + value.slice(0, 120));
+    }
+    return '"' + value + '"';
+  }
   return "'" + String(s).replace(/'/g, "'\\''") + "'";
 }
 function shellCommand(cmd) {
