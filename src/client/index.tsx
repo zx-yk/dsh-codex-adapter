@@ -115,6 +115,8 @@ const COPY = {
     tierPolicyDesc: { auto: 'auto · orchestrator 自选', 'flash-only': '只用 flash', 'pro-only': '只用 pro' },
     escalateHint: 'flash 失败自动用 pro 重试一次',
     presetFlash: 'flash 模式', presetPro: 'pro 模式',
+    flashProvider: 'flash provider', flashModel: 'flash 模型', proProvider: 'pro provider', proModel: 'pro 模型',
+    routeDefault: '默认', routeHint: '留空跟随该档位内置默认；自定义 provider 先在 DSH 里配置一次。',
     builtInPresetNames: { standard: '标准模式', ptc: 'PTC 模式', minimal: '极简模式', cordis: '创造模式' } as Record<string, string>,
     multimodal: '多模态',
     visionProvider: '视觉 provider', visionModel: '视觉模型', imagegenProvider: '生图 provider',
@@ -221,6 +223,8 @@ const COPY = {
     tierPolicyDesc: { auto: 'auto · orchestrator picks', 'flash-only': 'flash only', 'pro-only': 'pro only' },
     escalateHint: 'retry a failed flash run once on pro',
     presetFlash: 'flash preset', presetPro: 'pro preset',
+    flashProvider: 'flash provider', flashModel: 'flash model', proProvider: 'pro provider', proModel: 'pro model',
+    routeDefault: 'default', routeHint: 'Empty follows the tier built-in default; configure a custom provider in DSH first.',
     builtInPresetNames: { standard: 'Standard mode', ptc: 'PTC mode', minimal: 'Minimal mode', cordis: 'Creator mode' } as Record<string, string>,
     multimodal: 'Multimodal',
     visionProvider: 'Vision provider', visionModel: 'Vision model', imagegenProvider: 'Image-gen provider',
@@ -495,6 +499,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   const [loadError, setLoadError] = useState('');
   const [dynModels, setDynModels] = useState<Record<string, Array<{ value: string; label?: string }>>>({});
   const [presetRoster, setPresetRoster] = useState<{ defaultId?: string; presets: Array<{ id: string; name?: string; trust?: string }> }>({ presets: [] });
+  const [providers, setProviders] = useState<Array<{ id: string; name?: string; models?: string[] }>>([]);
   // Labels are built at render, not at fetch, so they follow a locale switch.
   // A shipped preset's file carries its Chinese name only; the host localizes
   // it by id, and only for trust "system" so a user preset that happens to
@@ -506,6 +511,14 @@ function WorkersPanel({ ctx }: { ctx: any }) {
       label: (x.trust === 'system' && copy.builtInPresetNames[x.id]) || x.name || x.id,
     })),
   ], [presetRoster, copy]);
+  const providerOptions = useMemo(() => [
+    { value: '', label: copy.routeDefault },
+    ...providers.map((p) => ({ value: p.id, label: p.name || p.id })),
+  ], [providers, copy]);
+  const modelOptions = useCallback((providerId: string) => {
+    const provider = providers.find((p) => p.id === providerId);
+    return [{ value: '', label: copy.routeDefault }, ...(provider?.models ?? []).map((m) => ({ value: m, label: m }))];
+  }, [providers, copy]);
   const [notice, setNotice] = useState('');
   const configSaveQueue = useRef<Promise<unknown>>(Promise.resolve());
   const configEpoch = useRef(0);
@@ -698,6 +711,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
         }
       }
       if (pr.ok && epoch === configEpoch.current) setPresetRoster({ defaultId: pr.defaultId, presets: pr.presets ?? [] });
+      void get('/providers').then((r) => { if (r.ok) setProviders(Array.isArray(r.providers) ? r.providers : []); }).catch(() => {});
     } catch (e: any) { setLoadError(String(e?.message ?? e)); }
   }, [get, post, mergeJobs]);
 
@@ -1281,6 +1295,14 @@ function WorkersPanel({ ctx }: { ctx: any }) {
             <CustomSelect value={config.preset_flash ?? 'default'} onChange={(v) => field('preset_flash', v)} options={presetOptions} /></label>
           <label style={S.field}><span style={S.fieldLabel}>{copy.presetPro}</span>
             <CustomSelect value={config.preset_pro ?? 'default'} onChange={(v) => field('preset_pro', v)} options={presetOptions} /></label>
+          <label style={S.field} title={copy.routeHint}><span style={S.fieldLabel}>{copy.flashProvider}</span>
+            <CustomSelect value={config.flash_provider ?? ''} onChange={(v) => { field('flash_provider', v); field('flash_model', ''); }} options={providerOptions} /></label>
+          <label style={S.field}><span style={S.fieldLabel}>{copy.flashModel}</span>
+            <CustomSelect value={config.flash_model ?? ''} onChange={(v) => field('flash_model', v)} options={modelOptions(config.flash_provider ?? '')} /></label>
+          <label style={S.field} title={copy.routeHint}><span style={S.fieldLabel}>{copy.proProvider}</span>
+            <CustomSelect value={config.pro_provider ?? ''} onChange={(v) => { field('pro_provider', v); field('pro_model', ''); }} options={providerOptions} /></label>
+          <label style={S.field}><span style={S.fieldLabel}>{copy.proModel}</span>
+            <CustomSelect value={config.pro_model ?? ''} onChange={(v) => field('pro_model', v)} options={modelOptions(config.pro_provider ?? '')} /></label>
         </>))}
 
 
