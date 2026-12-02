@@ -1173,6 +1173,7 @@ export async function apply(ctx) {
             const deadline = Date.now() + Math.min(wait, 300) * 1000;
             for (;;) {
               const live = hub.jobs.get(parts[0]);
+              if (live?.lease) live.lease.expiresAt = Date.now() + live.lease.seconds * 1000;
               if (!live) {
                 const foreign = readMergedStatus({ excludeWriter: hub.shard.writer }).some((j) => j.id === parts[0]);
                 return sendJson(res, foreign ? 409 : 404, {
