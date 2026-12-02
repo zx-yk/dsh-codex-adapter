@@ -151,6 +151,7 @@ export class WorkerRegistry {
   constructor(ctx, shard = createShardWriter('hub')) {
     this.ctx = ctx;
     this.jobs = new Map();
+    this.sessionJobs = new Map();
     this.nextId = 1;
     this.shard = shard;
   }
@@ -166,6 +167,9 @@ export class WorkerRegistry {
       deadlineAt: job.deadlineAt ?? null, staleSeconds: quietSeconds(job),
       eventSeq: job.eventSeq ?? 0, events: (job.events ?? []).slice(-12),
       disposing: job.disposing === true,
+      continued_from: job.continued_from ?? null,
+      messages: job.messages ?? { delivered: 0, pending: 0, refused: 0 },
+      lease_expires_at: job.lease === undefined ? null : new Date(job.lease.expiresAt).toISOString(),
       ...(job.questions === undefined ? {} : { questions: job.questions }),
     };
     if (withResult) {
@@ -332,7 +336,7 @@ export class WorkerRegistry {
     return { binding: bound, effort };
   }
 
-  async spawn({ task, tier = 'flash', effort = 'max', cwd, source = 'api', provider, model, preset, timeout_seconds, allow_concurrent_cwd: allowConcurrentCwd = false }) {
+  async spawn({ task, tier = 'flash', effort = 'max', cwd, source = 'api', provider, model, preset, timeout_seconds, lease_seconds, allow_concurrent_cwd: allowConcurrentCwd = false }) {
     if (typeof task !== 'string' || task.trim() === '') {
       throw new Error('task must be a non-empty string');
     }
@@ -343,6 +347,9 @@ export class WorkerRegistry {
     if (timeout_seconds !== undefined) {
       const n = Number(timeout_seconds);
       if (!Number.isFinite(n) || n <= 0) throw new Error('timeout_seconds must be a positive number');
+    }
+    if (lease_seconds !== undefined) {
+      if (!Number.isInteger(lease_seconds) || lease_seconds < 60 || lease_seconds > 3600) throw new Error('lease_seconds must be an integer from 60 to 3600');
     }
     // An explicit {provider, model} from the caller wins (the MCP process owns
     // session-level overrides, exactly as it does for presets); otherwise the
@@ -388,7 +395,9 @@ export class WorkerRegistry {
       startedAt, endedAt: null, lastEventAt: startedAt, timeoutSeconds: timeoutSec,
       deadlineAt: new Date(Date.now() + timeoutSec * 1000).toISOString(),
       result: null, error: null, stopReason: null, handle: null, waiters: [],
-      lastText: '', events: [], eventSeq: 0, disposing: false,
+      lastText: '', texts: [], events: [], eventSeq: 0, disposing: false,
+      continued_from: null, messages: { delivered: 0, pending: 0, refused: 0 },
+      ...(lease_seconds === undefined ? {} : { lease: { seconds: lease_seconds, expiresAt: Date.now() + lease_seconds * 1000 } }),
     };
     const selection = { provider: resolvedProvider, model: resolvedModel, reasoningEffort: dispatchEffort };
     const presets = this.ctx.get('agentPresets');
@@ -398,40 +407,9 @@ export class WorkerRegistry {
       ? undefined
       : (await presets.resolve(!wanted || wanted === 'default' ? undefined : wanted)).id;
     this.jobs.set(id, job);
+    this.sessionJobs.set(sessionId, job);
 
-    const onEvent = (session, event) => {
-      // Late events from a disposed/cancelled session must not revive the live
-      // view (or refresh lastEventAt) after the job has settled.
-      if (job.status !== 'running') return;
-      job.lastEventAt = new Date().toISOString();
-      job.events.push(eventRecord(event, ++job.eventSeq));
-      if (job.events.length > 200) job.events.splice(0, job.events.length - 200);
-      switch (event.type) {
-        case 'step/start':
-          job.turn = event.data?.turn ?? job.turn;
-          job.step = event.data?.step ?? job.step;
-          break;
-        case 'tool/call': job.currentTool = event.data?.name ?? null; job.toolCalls += 1; break;
-        case 'tool/result': job.currentTool = null; break;
-        case 'assistant/message': {
-          const u = event.data?.usage;
-          if (u) {
-            job.tokens.input += u.inputTokens ?? 0;
-            job.tokens.output += u.outputTokens ?? 0;
-            job.tokens.reasoning += u.reasoningTokens ?? 0;
-          }
-          const text = (event.data?.message?.content ?? [])
-            .filter((c) => c?.type === 'text').map((c) => c.text).join('');
-          if (text) job.lastText = text;
-          break;
-        }
-        case 'turn/end':
-          job.stopReason = event.data?.reason?.kind ?? null;
-          job.reasonDetail = event.data?.reason;
-          break;
-      }
-      this.publish();
-    };
+    const onEvent = (session, event) => this.trackEvent(sessionId, event);
 
     const run = async () => {
       const handle = await this.ctx.agents.create({
@@ -469,7 +447,7 @@ export class WorkerRegistry {
         const approval = this.ctx.get?.('approval') ?? this.ctx.approval;
         approval?.setPolicy?.(handle.agent, 'never');
       } catch { /* older hosts: leave the default policy */ }
-      if (job.status === 'needs_input') { await handle.dispose(); return; }
+      if (job.status === 'needs_input') { await handle.dispose(); job.handle = null; return; }
       try {
         // Group the worker session under the workspace of its cwd; create the
         // workspace when none exists yet (resolveByPath is exact-match, so a
@@ -492,11 +470,8 @@ export class WorkerRegistry {
       }
       if (job.status === 'failed' && !job.error) job.error = `turn ended: ${job.stopReason ?? 'unknown'}`;
       await this.ctx.sessions.flush(handle.agent.session);
-      // Normal completion must dispose the handle too: DSH keeps the agent
-      // registered and its session/listeners alive until dispose(), which is
-      // what unregisters it. Relying on job-map pruning alone would leave one
-      // live agent per completed task in a long-lived host.
-      try { await handle.dispose(); } catch { /* already disposed */ }
+      // Keep the agent warm for dsh_worker_continue; scheduleIdleRelease()
+      // disposes it after the configured idle window.
     };
 
     job.promise = run()
@@ -507,17 +482,162 @@ export class WorkerRegistry {
         // unregister the agent; the normal path disposes explicitly, but the
         // catch path used to only null the reference.
         const handle = job.handle;
+        job.handle = null;
         if (handle) { try { await handle.dispose(); } catch {} }
       })
       .finally(() => {
         job.endedAt = new Date().toISOString();
         job.currentTool = null;
-        job.handle = null;
         if (job.status === 'cancelled') job.disposing = false;
         this.publish();
+        this.scheduleIdleRelease(job);
         for (const w of job.waiters.splice(0)) w();
       });
 
+    this.publish();
+    this.startWatchdog();
+    return job;
+  }
+
+  /** Fold a session event into whichever job currently owns that session. */
+  trackEvent(sessionId, event) {
+    const job = this.sessionJobs.get(sessionId);
+    if (!job || job.status !== 'running') return;
+    job.lastEventAt = new Date().toISOString();
+    job.events.push(eventRecord(event, ++job.eventSeq));
+    if (job.events.length > 200) job.events.splice(0, job.events.length - 200);
+    switch (event.type) {
+      case 'step/start':
+        job.turn = event.data?.turn ?? job.turn;
+        job.step = event.data?.step ?? job.step;
+        break;
+      case 'tool/call': job.currentTool = event.data?.name ?? null; job.toolCalls += 1; break;
+      case 'tool/result': job.currentTool = null; break;
+      case 'assistant/message': {
+        const u = event.data?.usage;
+        if (u) {
+          job.tokens.input += u.inputTokens ?? 0;
+          job.tokens.output += u.outputTokens ?? 0;
+          job.tokens.reasoning += u.reasoningTokens ?? 0;
+        }
+        const text = (event.data?.message?.content ?? [])
+          .filter((c) => c?.type === 'text').map((c) => c.text).join('');
+        if (text) { job.lastText = text; job.texts.push(text); if (job.texts.length > 20) job.texts.shift(); }
+        break;
+      }
+      case 'turn/end':
+        job.stopReason = event.data?.reason?.kind ?? null;
+        job.reasonDetail = event.data?.reason;
+        break;
+    }
+    this.publish();
+  }
+
+  /** Keep one settled job's live agent for a warm continue, then release it. */
+  scheduleIdleRelease(job) {
+    if (!job.handle || job._idleTimer) return;
+    const raw = Number(this.getConfig?.().idle_release_seconds);
+    const seconds = Number.isFinite(raw) ? Math.max(0, Math.min(3600, raw)) : 300;
+    if (seconds === 0) { this.releaseIdle(job); return; }
+    job._idleTimer = setTimeout(() => this.releaseIdle(job), seconds * 1000);
+    job._idleTimer.unref?.();
+  }
+
+  releaseIdle(job) {
+    if (job._idleTimer) { clearTimeout(job._idleTimer); job._idleTimer = undefined; }
+    const handle = job.handle;
+    job.handle = null;
+    if (handle) { try { Promise.resolve(handle.dispose()).catch(() => {}); } catch {} }
+  }
+
+  /** Send steering text to a running worker in the same session. */
+  async message(id, text) {
+    const job = this.jobs.get(id);
+    if (!job) throw new Error(`no such job: ${id}`);
+    if (job.status !== 'running') throw new Error(`worker is ${job.status}; use dsh_worker_continue for completed work`);
+    if (!job.handle?.agent?.steer) throw new Error('this worker does not support live messages');
+    const message = Object.freeze({ ...userMessage(String(text)), source: { kind: 'dsh-adapter-orchestrator' } });
+    await job.handle.agent.steer(message);
+    job.messages = job.messages ?? { delivered: 0, pending: 0, refused: 0 };
+    job.messages.delivered += 1;
+    this.publish();
+    return { accepted: true, job_id: id, message_id: message.id, delivery: 'steered' };
+  }
+
+  /** Continue a settled hub job in the same worker session. */
+  async continueJob(id, text, { timeout_seconds } = {}) {
+    const previous = this.jobs.get(id);
+    if (!previous) throw new Error(`no such job: ${id}`);
+    if (previous.status === 'running') throw new Error('worker is running: use dsh_worker_message to steer it');
+    if (previous.continueOpen === true) throw new Error('worker is already being continued');
+    if (typeof text !== 'string' || text.trim() === '') throw new Error('text must be non-empty');
+    previous.continueOpen = true;
+    try {
+      return await this.startContinuation(previous, text, timeout_seconds);
+    } catch (err) {
+      previous.continueOpen = false;
+      throw err;
+    }
+  }
+
+  async startContinuation(previous, text, timeoutSeconds) {
+    const newId = `hub-${this.nextId++}-${process.pid.toString(36)}-${Date.now().toString(36)}`;
+    const timeout = Number(timeoutSeconds) > 0 ? Number(timeoutSeconds) : (Number(previous.timeoutSeconds) > 0 ? Number(previous.timeoutSeconds) : 1800);
+    const job = {
+      id: newId, sessionId: previous.sessionId, tier: previous.tier, model: previous.model, provider: previous.provider,
+      effort: previous.effort, task: text, source: previous.source, cwd: previous.cwd, mode: 'hub',
+      status: 'running', turn: 0, step: 0, currentTool: null, toolCalls: 0,
+      tokens: { input: 0, output: 0, reasoning: 0 }, startedAt: new Date().toISOString(), endedAt: null,
+      lastEventAt: new Date().toISOString(), timeoutSeconds: timeout,
+      deadlineAt: new Date(Date.now() + timeout * 1000).toISOString(),
+      result: null, error: null, stopReason: null, handle: null, waiters: [], lastText: '',
+      events: [], eventSeq: 0, disposing: false, continued_from: previous.id,
+      messages: { delivered: 0, pending: 0, refused: 0 }, texts: [],
+    };
+    this.jobs.set(newId, job);
+    this.sessionJobs.set(previous.sessionId, job);
+    const oldHandle = previous.handle;
+    if (previous._idleTimer) { clearTimeout(previous._idleTimer); previous._idleTimer = undefined; }
+    previous.handle = null;
+    const run = async () => {
+      let handle = oldHandle;
+      if (!handle) {
+        if (typeof this.ctx.agents?.resume !== 'function') throw new Error('cold continuation is not supported by this host');
+        handle = await this.ctx.agents.resume({
+          resumeSessionId: previous.sessionId,
+          agentOptions: { provider: previous.provider, model: previous.model, ...(previous.effort === undefined ? {} : { reasoningEffort: previous.effort }) },
+          setup: async (agentCtx) => {
+            installModelSelection(agentCtx, { current: { provider: previous.provider, model: previous.model, reasoningEffort: previous.effort }, assembled: undefined });
+            installWorkerQuestionHandoff(agentCtx, job, () => this.publish());
+            agentCtx.on('session/event', (_session, event) => this.trackEvent(previous.sessionId, event));
+          },
+        });
+      }
+      job.handle = handle;
+      if (job.status !== 'running') { await handle.dispose().catch(() => {}); return; }
+      await handle.agent.whenIdle();
+      if (job.status !== 'running') return;
+      handle.agent.followup(userMessage(text));
+      await handle.agent.whenIdle();
+      if (job.status === 'running') {
+        job.result = job.lastText ?? '';
+        job.status = job.stopReason === 'completed' ? 'done' : 'failed';
+      }
+      if (job.status === 'failed' && !job.error) job.error = `turn ended: ${job.stopReason ?? 'unknown'}`;
+      await this.ctx.sessions.flush(handle.agent.session);
+    };
+    job.promise = run().catch((err) => {
+      if (job.status === 'running') job.status = 'failed';
+      job.error = job.error ?? (err?.message ?? String(err));
+    }).finally(() => {
+      job.endedAt = new Date().toISOString();
+      job.currentTool = null;
+      previous.continueOpen = false;
+      if (job.status === 'cancelled') job.disposing = false;
+      this.publish();
+      this.scheduleIdleRelease(job);
+      for (const w of job.waiters.splice(0)) w();
+    });
     this.publish();
     this.startWatchdog();
     return job;
@@ -536,7 +656,8 @@ export class WorkerRegistry {
       : DEFAULT_STALL_SECONDS;
     const now = Date.now();
     for (const job of this.jobs.values()) {
-      const problem = jobProblem(job, now, stall);
+      const expiry = job.lease && now > job.lease.expiresAt ? 'lease expired: dispatcher stopped polling' : null;
+      const problem = expiry ? { reason: expiry } : jobProblem(job, now, stall);
       if (!problem) continue;
       job.status = 'failed';
       job.error = problem.reason;
@@ -550,7 +671,7 @@ export class WorkerRegistry {
       try { disposal = Promise.resolve(handle?.dispose?.()); }
       catch { disposal = Promise.resolve(); }
       disposal
-        .then(() => { job.disposing = false; this.publish(); })
+        .then(() => { job.disposing = false; job.handle = null; this.publish(); this.scheduleIdleRelease(job); })
         .catch(() => { /* keep disposing=true: the runtime may still be alive */ });
       for (const w of job.waiters.splice(0)) w();
     }
@@ -565,24 +686,27 @@ export class WorkerRegistry {
   pruneSettled(now = Date.now()) {
     const terminal = [];
     for (const [id, job] of this.jobs) {
-      if (job.status === 'running' || job.disposing === true || !job.endedAt) continue;
+      if (job.status === 'running' || job.disposing === true || !job.endedAt || job.handle) continue;
       const ended = Date.parse(job.endedAt);
-      if (Number.isFinite(ended)) terminal.push({ id, ended });
+      if (Number.isFinite(ended)) terminal.push({ id, ended, sessionId: job.sessionId });
     }
     terminal.sort((a, b) => a.ended - b.ended);
-    for (const { id, ended } of terminal) {
+    for (const { id, ended, sessionId } of terminal) {
       if (now - ended > SETTLED_JOB_TTL_MS) {
         this.jobs.delete(id);
         this.recorded?.delete(id);
+        if (this.sessionJobs?.get(sessionId)?.id === id) this.sessionJobs.delete(sessionId);
       }
     }
     let settled = [...this.jobs.entries()]
-      .filter(([, job]) => job.status !== 'running' && job.disposing !== true && job.endedAt)
+      .filter(([, job]) => job.status !== 'running' && job.disposing !== true && job.endedAt && !job.handle)
       .sort((a, b) => Date.parse(a[1].endedAt) - Date.parse(b[1].endedAt));
     while (settled.length > MAX_SETTLED_JOBS) {
       const [id] = settled.shift();
+      const doomed = this.jobs.get(id);
       this.jobs.delete(id);
       this.recorded?.delete(id);
+      if (doomed && this.sessionJobs?.get(doomed.sessionId)?.id === id) this.sessionJobs.delete(doomed.sessionId);
     }
   }
 
@@ -590,6 +714,7 @@ export class WorkerRegistry {
     const job = this.jobs.get(id);
     if (!job) return undefined;
     if (job.status !== 'running') return job;
+    if (job.lease) job.lease.expiresAt = Date.now() + job.lease.seconds * 1000;
     let timer;
     let resolveWaiter;
     const waiter = new Promise((res) => { resolveWaiter = res; job.waiters.push(res); });
@@ -613,6 +738,7 @@ export class WorkerRegistry {
 
   async cancel(id) {
     const job = this.jobs.get(id);
+    if (job?._idleTimer) { clearTimeout(job._idleTimer); job._idleTimer = undefined; }
     if (!job) return undefined;
     if (job.status === 'running') {
       job.status = 'cancelled';
@@ -632,6 +758,7 @@ export class WorkerRegistry {
       // A timed-out/rejected dispose is NOT proof the runtime stopped: keep
       // disposing=true so hubViewTerminal() cannot release the cwd lock.
       if (hadHandle && disposed) job.disposing = false;
+      if (disposed) job.handle = null;
       this.publish();
       for (const w of job.waiters.splice(0)) w();
     }
@@ -641,8 +768,12 @@ export class WorkerRegistry {
   async dispose() {
     if (this.watchdog) { clearInterval(this.watchdog); this.watchdog = undefined; }
     for (const job of this.jobs.values()) {
-      if (job.status === 'running') { try { await job.handle?.dispose(); } catch {} }
+      if (job._idleTimer) { clearTimeout(job._idleTimer); job._idleTimer = undefined; }
+      const handle = job.handle;
+      job.handle = null;
+      if (handle) { try { await handle.dispose(); } catch {} }
     }
+    this.sessionJobs.clear();
   }
 }
 
@@ -1062,6 +1193,33 @@ export async function apply(ctx) {
                 });
               }
               await new Promise((resolve) => setTimeout(resolve, 500));
+            }
+          }
+          if (req.method === 'GET' && parts.length === 2 && parts[1] === 'log') {
+            const job = hub.jobs.get(parts[0]);
+            if (!job) return sendJson(res, 404, { ok: false, error: 'no such job' });
+            return sendJson(res, 200, { ok: true, job: hub.view(job, true), log: (job.events ?? []).slice(-200) });
+          }
+          if (req.method === 'POST' && parts.length === 2 && parts[1] === 'message') {
+            const body = await readBody(req);
+            const text = typeof body?.message === 'string' ? body.message : '';
+            if (!text.trim()) return sendJson(res, 400, { ok: false, error: 'message is required' });
+            try {
+              const result = await hub.message(parts[0], text);
+              return sendJson(res, 200, { ok: true, ...result });
+            } catch (err) {
+              return sendJson(res, err?.message?.startsWith('no such job') ? 404 : 409, { ok: false, error: err?.message ?? String(err) });
+            }
+          }
+          if (req.method === 'POST' && parts.length === 2 && parts[1] === 'continue') {
+            const body = await readBody(req);
+            const text = typeof body?.text === 'string' ? body.text : '';
+            if (!text.trim()) return sendJson(res, 400, { ok: false, error: 'text is required' });
+            try {
+              const job = await hub.continueJob(parts[0], text, { timeout_seconds: body?.timeout_seconds });
+              return sendJson(res, 200, { ok: true, job: hub.view(job) });
+            } catch (err) {
+              return sendJson(res, err?.message?.startsWith('no such job') ? 404 : 409, { ok: false, error: err?.message ?? String(err) });
             }
           }
           if (req.method === 'POST' && parts.length === 2 && parts[1] === 'cancel') {

@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MARKETPLACE_NAME = 'dsh-adapter';
 const PLUGIN_KEY = `dsh-adapter@${MARKETPLACE_NAME}`;
-const MCP_TOOLS = ['dsh_run_worker', 'dsh_spawn_worker', 'dsh_worker_status', 'dsh_worker_result', 'dsh_worker_watch', 'dsh_worker_cancel', 'dsh_worker_config', 'dsh_worker_probe'];
+const MCP_TOOLS = ['dsh_run_worker', 'dsh_spawn_worker', 'dsh_worker_status', 'dsh_worker_result', 'dsh_worker_watch', 'dsh_worker_log', 'dsh_worker_message', 'dsh_worker_continue', 'dsh_worker_cancel', 'dsh_worker_config', 'dsh_worker_probe'];
 
 function backup(file) {
   if (!existsSync(file)) return null;
@@ -142,6 +142,8 @@ export const GLOBAL_CONFIG_DEFAULTS = {
   // Hub jobs are failed when the session emits no event for this long; a
   // tool path that awaits forever must not hold a workspace indefinitely.
   stall_timeout_seconds: 600,
+  // Keep a settled hub agent warm this long for dsh_worker_continue.
+  idle_release_seconds: 300,
   hub_url: 'http://127.0.0.1:3080',
   // auto = orchestrator picks the tier; flash-only / pro-only clamp every
   // dispatch to one tier at the tool layer regardless of what was requested.
@@ -222,6 +224,7 @@ export function applyGlobalConfigPatch(current, patch) {
   const numeric = {
     default_timeout_seconds: [1, 7200],
     stall_timeout_seconds: [1, 86_400],
+    idle_release_seconds: [0, 3600],
     caps_ttl_seconds: [1, 86_400],
   };
   const shapes = {

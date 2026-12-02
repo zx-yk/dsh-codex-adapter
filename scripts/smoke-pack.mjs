@@ -48,6 +48,9 @@ const EXPECTED_TOOLS = [
   'dsh_worker_status',
   'dsh_worker_result',
   'dsh_worker_watch',
+  'dsh_worker_log',
+  'dsh_worker_message',
+  'dsh_worker_continue',
   'dsh_worker_cancel',
 ].sort();
 

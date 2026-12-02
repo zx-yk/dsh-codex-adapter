@@ -18,8 +18,9 @@
  * @param {{provider?: string, model?: string}} [spec.binding] tier route
  * @param {{chain: unknown[], depth: number}|null} [spec.origin] origin guard hop
  * @param {boolean} [spec.allowConcurrentCwd] explicit read-only fan-out
+ * @param {number} [spec.leaseSeconds] opt-in dispatcher lease
  */
-export function hubSpawnSpec({ task, tier, effort, cwd, source, preset, timeoutSeconds, binding, origin, allowConcurrentCwd }) {
+export function hubSpawnSpec({ task, tier, effort, cwd, source, preset, timeoutSeconds, binding, origin, allowConcurrentCwd, leaseSeconds }) {
   // A config file edited by hand may carry "1800"; accept that, but never
   // undefined/NaN/0 (the bug this builder exists to prevent).
   const seconds = typeof timeoutSeconds === 'number' ? timeoutSeconds : Number(timeoutSeconds);
@@ -37,5 +38,6 @@ export function hubSpawnSpec({ task, tier, effort, cwd, source, preset, timeoutS
     ...(binding ?? {}),
     ...(origin ? { origin_chain: origin.chain, origin_depth: origin.depth } : {}),
     ...(allowConcurrentCwd ? { allow_concurrent_cwd: true } : {}),
+    ...(leaseSeconds === undefined ? {} : { lease_seconds: leaseSeconds }),
   };
 }

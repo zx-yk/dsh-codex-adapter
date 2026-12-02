@@ -401,8 +401,9 @@ server.registerTool('dsh_spawn_worker', {
     worker: workerSchema,
     cwd: z.string().optional().describe('Workspace directory for the worker. Relative paths resolve against the caller\'s current workspace; "." or "current" mean the current workspace. Omit for the current workspace.'),
     allow_concurrent_cwd: allowConcurrentCwdSchema,
+    lease_seconds: z.number().int().min(60).max(3600).optional().describe('Opt-in dispatcher lease; expires if the caller stops polling'),
   },
-}, async ({ task, tier, effort, worker, cwd, allow_concurrent_cwd }) => {
+}, async ({ task, tier, effort, worker, cwd, allow_concurrent_cwd, lease_seconds }) => {
   if (!sessionConfig.enabled) return dispatchDisabled();
   const workDir = resolveWorkerCwd(cwd);
   const depthLimit = depthLimitNow();
@@ -439,7 +440,7 @@ server.registerTool('dsh_spawn_worker', {
       spawned = await hub.spawn(hubSpawnSpec({
         task, tier: t, effort: e, cwd: workDir, source: ORCHESTRATOR,
         preset: presetForTier(t), timeoutSeconds: timeout,
-        binding: bindingForTier(t), origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd,
+        binding: bindingForTier(t), origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd, leaseSeconds: lease_seconds,
       }));
       if (lock.holder) updateCwdLockHolder({ cwd: workDir, jobId: spawned.id });
       rememberHubOrigin(spawned.id, origin.origin);
@@ -536,6 +537,59 @@ server.registerTool('dsh_worker_watch', {
   } catch (err) {
     return text({ error: err?.message ?? String(err) });
   }
+});
+
+server.registerTool('dsh_worker_log', {
+  title: 'Read a DSH worker event log',
+  description: 'Return the bounded live log of one worker job: step/tool/text/turn events retained by the hub. For a settled job this is its durable in-memory log until the job is pruned; use dsh_worker_result for the final answer.',
+  inputSchema: {
+    job_id: z.string(),
+    limit: z.number().int().min(1).max(200).default(80).describe('Maximum number of recent events to return'),
+  },
+}, async ({ job_id, limit }) => {
+  if (job_id.startsWith('hub-')) {
+    if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+    try {
+      const result = await hub.log(job_id);
+      return text({ job_id, job: result.job, log: result.log.slice(-limit) });
+    } catch (err) { return text({ error: err?.message ?? String(err) }); }
+  }
+  const job = getJob(job_id);
+  if (!job) return text({ error: `no such job: ${job_id}` });
+  return text({ job_id, job: jobView(job, { withResult: true }), log: (job.events ?? []).slice(-limit) });
+});
+
+server.registerTool('dsh_worker_message', {
+  title: 'Steer a running DSH worker',
+  description: 'Send a short correction or additional instruction to a RUNNING hub worker without starting a new dispatch. The worker receives it as steering before its next step. Use dsh_worker_continue for work that has already settled.',
+  inputSchema: {
+    job_id: z.string(),
+    message: z.string().min(1).max(16000),
+  },
+}, async ({ job_id, message }) => {
+  if (!job_id.startsWith('hub-')) return text({ error: 'live messages are only supported for hub jobs' });
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try {
+    return text(await hub.message(job_id, message));
+  } catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_worker_continue', {
+  title: 'Continue a settled DSH worker',
+  description: 'Continue a settled hub worker in the SAME DSH session, preserving its conversation context. Creates a new job with continued_from set to the previous job. Use dsh_worker_message instead while the worker is still running.',
+  inputSchema: {
+    job_id: z.string(),
+    text: z.string().min(1),
+    timeout_seconds: z.number().int().positive().max(7200).optional(),
+  },
+}, async ({ job_id, text, timeout_seconds }) => {
+  if (!job_id.startsWith('hub-')) return text({ error: 'continuing is only supported for hub jobs' });
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try {
+    const view = await hub.continue(job_id, text, timeout_seconds);
+    attachOrigin(view, view.id);
+    return text(view);
+  } catch (err) { return text({ error: err?.message ?? String(err) }); }
 });
 
 server.registerTool('dsh_worker_cancel', {

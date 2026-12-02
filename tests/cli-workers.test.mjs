@@ -18,6 +18,7 @@ import { join } from 'node:path';
 // Point the adapter's config/status/history/lock paths at a throwaway home so
 // a unit test never writes fake jobs into the user's real history file.
 const TEST_HOME = mkdtempSync(join(tmpdir(), 'dsh-cli-workers-home-'));
+const ORIGINAL_ENV = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME, DSH_ADAPTER_LOCK_DIR: process.env.DSH_ADAPTER_LOCK_DIR };
 process.env.USERPROFILE = TEST_HOME;
 process.env.HOME = TEST_HOME;
 process.env.DSH_ADAPTER_LOCK_DIR = join(TEST_HOME, '.config', 'dsh-adapter', 'cwd-locks');
@@ -33,6 +34,10 @@ const { getCwdLocks, normalizeCwd } = await import('../src/cwd-lock.mjs');
 
 after(() => {
   try { rmSync(TEST_HOME, { recursive: true, force: true }); } catch {}
+  for (const key of ['USERPROFILE', 'HOME', 'DSH_ADAPTER_LOCK_DIR']) {
+    if (ORIGINAL_ENV[key] === undefined) delete process.env[key];
+    else process.env[key] = ORIGINAL_ENV[key];
+  }
 });
 
 const immediate = (fn) => { fn(); return { unref() {} }; };
