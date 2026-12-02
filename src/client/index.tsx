@@ -117,6 +117,7 @@ const COPY = {
     presetFlash: 'flash 模式', presetPro: 'pro 模式',
     flashProvider: 'flash provider', flashModel: 'flash 模型', proProvider: 'pro provider', proModel: 'pro 模型',
     routeDefault: '默认', routeHint: '留空跟随该档位内置默认；自定义 provider 先在 DSH 里配置一次。',
+    updateTitle: '版本与更新', updateCurrent: '当前版本', updateLatest: 'npm 最新', updateAvailable: '发现新版本', updateNone: '已是最新', updateFailed: 'npm 查询失败', updateHint: '市场目录可能缓存滞后；这里直接查询 npm。安装/回滚由 dsh plugin 完成。', updateInstall: '升级命令', updateRollback: '回滚命令',
     builtInPresetNames: { standard: '标准模式', ptc: 'PTC 模式', minimal: '极简模式', cordis: '创造模式' } as Record<string, string>,
     multimodal: '多模态',
     visionProvider: '视觉 provider', visionModel: '视觉模型', imagegenProvider: '生图 provider',
@@ -225,6 +226,7 @@ const COPY = {
     presetFlash: 'flash preset', presetPro: 'pro preset',
     flashProvider: 'flash provider', flashModel: 'flash model', proProvider: 'pro provider', proModel: 'pro model',
     routeDefault: 'default', routeHint: 'Empty follows the tier built-in default; configure a custom provider in DSH first.',
+    updateTitle: 'Version & updates', updateCurrent: 'Installed', updateLatest: 'npm latest', updateAvailable: 'Update available', updateNone: 'Up to date', updateFailed: 'npm lookup failed', updateHint: 'The marketplace catalog can lag; this checks npm directly. Install/rollback is done by dsh plugin.', updateInstall: 'Upgrade command', updateRollback: 'Rollback command',
     builtInPresetNames: { standard: 'Standard mode', ptc: 'PTC mode', minimal: 'Minimal mode', cordis: 'Creator mode' } as Record<string, string>,
     multimodal: 'Multimodal',
     visionProvider: 'Vision provider', visionModel: 'Vision model', imagegenProvider: 'Image-gen provider',
@@ -500,6 +502,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   const [dynModels, setDynModels] = useState<Record<string, Array<{ value: string; label?: string }>>>({});
   const [presetRoster, setPresetRoster] = useState<{ defaultId?: string; presets: Array<{ id: string; name?: string; trust?: string }> }>({ presets: [] });
   const [providers, setProviders] = useState<Array<{ id: string; name?: string; models?: string[] }>>([]);
+  const [updateInfo, setUpdateInfo] = useState<any>(null);
   // Labels are built at render, not at fetch, so they follow a locale switch.
   // A shipped preset's file carries its Chinese name only; the host localizes
   // it by id, and only for trust "system" so a user preset that happens to
@@ -712,6 +715,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
       }
       if (pr.ok && epoch === configEpoch.current) setPresetRoster({ defaultId: pr.defaultId, presets: pr.presets ?? [] });
       void get('/providers').then((r) => { if (r.ok) setProviders(Array.isArray(r.providers) ? r.providers : []); }).catch(() => {});
+      void get('/update-status').then((r) => setUpdateInfo(r)).catch(() => {});
     } catch (e: any) { setLoadError(String(e?.message ?? e)); }
   }, [get, post, mergeJobs]);
 
@@ -1276,6 +1280,25 @@ function WorkersPanel({ ctx }: { ctx: any }) {
       )}
 
       {tab === 'config' && (<>
+      {updateInfo && (<>
+        <div style={S.group}>{copy.updateTitle}</div>
+        {block(copy.updateTitle, (<>
+          <div style={{ fontSize: 12, opacity: 0.75, lineHeight: 1.7 }}>
+            {copy.updateCurrent}: <code>{updateInfo.current ?? '?'}</code>
+            {' · '}
+            {copy.updateLatest}: <code>{updateInfo.latest ?? '?'}</code>
+            {' · '}
+            {updateInfo.ok === false ? copy.updateFailed : updateInfo.update_available ? copy.updateAvailable : copy.updateNone}
+          </div>
+          <div style={{ fontSize: 11, opacity: 0.55, lineHeight: 1.6 }}>{copy.updateHint}</div>
+          {updateInfo.update_available && updateInfo.install_command && (
+            <div style={{ fontSize: 11, opacity: 0.8 }}>{copy.updateInstall}: <code>{updateInfo.install_command}</code></div>
+          )}
+          {updateInfo.rollback_available && updateInfo.rollback_command && (
+            <div style={{ fontSize: 11, opacity: 0.65 }}>{copy.updateRollback}: <code>{updateInfo.rollback_command}</code></div>
+          )}
+        </>))}
+      </>)}
       {config && (<>
         <div style={S.group}>{copy.groupDispatch}</div>
         {block(copy.cardDispatch, (<>

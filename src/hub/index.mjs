@@ -1333,6 +1333,24 @@ export async function apply(ctx) {
     }));
 
     disposers.push(webServer.register({
+      kind: 'exact', path: `${ROUTE_BASE}/update-status`,
+      handler: async (req, res) => {
+        const rejection = requestRejectionFor(ctx, req);
+        if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
+        try {
+          const { fetchUpdateStatus, installedVersion } = await import('../update-center.mjs');
+          try {
+            return sendJson(res, 200, { ok: true, ...(await fetchUpdateStatus()) });
+          } catch (err) {
+            return sendJson(res, 200, { ok: false, error: err?.message ?? String(err), current: installedVersion(), update_available: null });
+          }
+        } catch (err) {
+          return sendJson(res, 500, { ok: false, error: err?.message ?? String(err) });
+        }
+      },
+    }));
+
+    disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/model-caps`,
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
