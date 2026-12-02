@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code>0.2.6</code> &middot; Requires DSH 0.2.2-rc.1+ running (hub mode)</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code>0.2.7</code> &middot; Requires DSH 0.2.2-rc.1+ running (hub mode)</sub>
 </p>
 
 <p align="center">
