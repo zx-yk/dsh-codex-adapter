@@ -15,7 +15,7 @@ update the other:
 cd D:\\123\\pc-fix\\dsh-codex-adapter
 npm test
 npm run verify            # client + process-endpoint checks (all platforms)
-npm run verify:guardrails # recursion guard + cwd lock (POSIX only, see below)
+npm run verify:guardrails # recursion guard + cwd lock (Phases A/C run on Windows too)
 npm run build
 npm run smoke:pack
 node scripts/bump-version.mjs X.Y.Z
@@ -41,11 +41,12 @@ Releases are three different destinations.
 `package.json`, so a translation can no longer keep advertising an older
 release (README.zh.md once said 0.1.22 while the package was at 0.2.8).
 
-`npm run verify:guardrails` drives the real bundled server against a fake
-`agy` CLI. That double is a shell script, which Windows cannot execute through
-`spawn`, so the script exits 2 there with an explanation instead of failing
-thirteen dispatch checks; run it on Linux/macOS, or rely on
-`tests/cli-workers.test.mjs` + `tests/readme-consistency.test.mjs` on Windows.
+`npm run verify:guardrails` drives the real origin guard, the real cwd lock
+and the real bundled server. On POSIX it also dispatches through a fake `agy`
+CLI (a shell script). Windows cannot spawn that double, so Phase B is skipped
+there with a printed notice while Phases A and C still run — on Windows the
+command is a passing gate, not an exit-2 stub. The fake-CLI dispatch paths
+remain POSIX-only and are covered on Windows by `tests/cli-workers.test.mjs`.
 See [KNOWN-ISSUES.md](./KNOWN-ISSUES.md).
 
 ## Missing/backfilled releases

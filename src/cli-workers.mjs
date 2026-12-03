@@ -30,6 +30,7 @@
 // job.status stays "running"). dsh_worker_status surfaces liveness + activity.
 
 import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { resolve } from 'node:path';
 import { resolveProfile } from './worker-profiles.mjs';
@@ -63,6 +64,71 @@ export function taskkillTree(pid) {
   } catch {
     return false;
   }
+}
+
+/**
+ * Windows-only: find the batch shim behind a command Node refused to start.
+ *
+ * Node cannot execute a .cmd/.bat without a shell: `spawn('foo')` fails
+ * ENOENT when foo.cmd is the only match on PATH, and `spawn('<abs>\\foo.cmd')`
+ * fails EINVAL. The obvious fallback — `cmd.exe /d /s /c` — was measured and
+ * is NOT safe for this adapter: the task is one huge argument, and cmd.exe
+ * expands %VAR%, truncates at the first newline and re-parses the shim's own
+ * %*, so a task would be silently corrupted rather than rejected. We therefore
+ * refuse, but name the shim so the failure is actionable.
+ *
+ * Returns the shim path, or null when the command is not a batch file.
+ * `fileExists` / `env` / `platform` are injectable so resolution is testable.
+ */
+export function cmdShimHint(command, {
+  platform = process.platform,
+  env = process.env,
+  fileExists = existsSync,
+} = {}) {
+  if (platform !== 'win32') return null;
+  if (typeof command !== 'string' || command === '') return null;
+
+  const exts = (env.PATHEXT || '.COM;.EXE;.BAT;.CMD')
+    .split(';')
+    .map((e) => e.trim())
+    .filter(Boolean);
+  const withExt = (base) => {
+    const lower = base.toLowerCase();
+    if (exts.some((e) => lower.endsWith(e.toLowerCase()))) return [base];
+    return [base, ...exts.map((e) => base + e)];
+  };
+
+  const candidates = [];
+  if (command.includes('\\') || command.includes('/')) {
+    candidates.push(...withExt(command));
+  } else {
+    // Windows PATH is ';'-separated regardless of the host running this code,
+    // so the win32 unit tests stay correct on Linux CI too.
+    for (const dir of (env.PATH || '').split(';')) {
+      if (!dir) continue;
+      const base = dir.replace(/[\\/]+$/, '');
+      for (const name of withExt(command)) candidates.push(base + '\\' + name);
+    }
+  }
+
+  for (const candidate of candidates) {
+    if (!fileExists(candidate)) continue;
+    if (/\.(cmd|bat)$/i.test(candidate)) return candidate;
+  }
+  return null;
+}
+
+/** Actionable spawn-failure text; names a batch shim instead of guessing. */
+function spawnFailureMessage(command, err) {
+  const base = `could not spawn "${command}": ${err?.message ?? err}`;
+  const shim = cmdShimHint(command);
+  if (shim) {
+    return base + ` — "${shim}" is a Windows batch shim, which Node cannot start without a shell. ` +
+      'Running it through cmd.exe would expand %VARS%, cut the task at the first newline and re-parse ' +
+      "the shim's own %*, silently corrupting the task, so the adapter refuses instead. " +
+      'Install the CLI as a real .exe, or point the worker profile at its executable instead of the shim.';
+  }
+  return base + ' — is it installed and on PATH?';
 }
 
 /**
@@ -387,7 +453,7 @@ export async function startCliJob({ worker, task, cwd, timeoutMs = DEFAULT_TIMEO
     // so it does not linger as 'running' with no process behind it.
     settle(job, {
       status: 'failed',
-      error: `could not spawn "${profile.cli}": ${err?.message ?? err}`,
+      error: spawnFailureMessage(profile.cli, err),
       stopReason: 'spawn-failed',
     });
     return job;
@@ -438,7 +504,7 @@ export async function startCliJob({ worker, task, cwd, timeoutMs = DEFAULT_TIMEO
   child.on('error', (err) => {
     settle(job, {
       status: 'failed',
-      error: `could not spawn "${profile.cli}": ${err?.message ?? err} — is it installed and on PATH?`,
+      error: spawnFailureMessage(profile.cli, err),
       stopReason: 'spawn-failed',
     });
   });

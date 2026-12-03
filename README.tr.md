@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Geçerli eklenti sürümü: <code data-adapter-version>0.2.9</code> &middot; DSH <code>0.2.2-rc.1+</code> ile test edildi</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Geçerli eklenti sürümü: <code data-adapter-version>0.2.10</code> &middot; DSH <code>0.2.2-rc.1+</code> ile test edildi</sub>
 </p>
 
 <p align="center">

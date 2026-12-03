@@ -20,21 +20,15 @@
 import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, chmodSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve, dirname } from 'node:path';
+import { join, resolve, dirname, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 
-// The double is a shell script copied onto PATH as `agy`. Windows has no
-// executable bit and `spawn` cannot start a .sh/.cmd shim without a shell, so
-// every dispatch below would fail for a reason unrelated to the guardrails.
-// Fail loudly instead of reporting thirteen misleading dispatch failures; the
-// same invariants are covered on Windows by the unit suites (see
-// docs/KNOWN-ISSUES.md).
-if (process.platform === 'win32') {
-  console.error('verify-wpc9: POSIX-only (the fake agy CLI is a shell script; Windows cannot spawn it).');
-  console.error('Run this on Linux/macOS before a release. Unit coverage: tests/cli-workers.test.mjs, tests/cwd-lock-*.test.mjs.');
-  process.exit(2);
-}
+// Phase B's double is a shell script copied onto PATH as `agy`. Windows has no
+// executable bit and `spawn` cannot start a .sh shim without a shell, so Phase B
+// is skipped there. Phases A and C drive the real origin guard / cwd lock and
+// the bundled server against an in-process mock hub, so they run everywhere.
+const IS_WINDOWS = process.platform === 'win32';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const WORK = mkdtempSync(join(tmpdir(), 'wpc9-verify-'));
@@ -54,8 +48,11 @@ function check(cond, label, detail) {
 function sec(label) { console.log(String.fromCharCode(10) + '===== ' + label + ' ====='); }
 
 // ---------- fake agy CLI (stream-json double, controlled via env/files) ----------
-copyFileSync(join(REPO, 'scripts', 'fake-agy.sh'), join(BIN, 'agy'));
-chmodSync(join(BIN, 'agy'), 0o755);
+// POSIX only: Phase B needs an executable shim, which Windows cannot spawn.
+if (!IS_WINDOWS) {
+  copyFileSync(join(REPO, 'scripts', 'fake-agy.sh'), join(BIN, 'agy'));
+  chmodSync(join(BIN, 'agy'), 0o755);
+}
 
 // ---------- MCP stdio client ----------
 function makeClient(child) {
@@ -95,7 +92,7 @@ function makeClient(child) {
 async function startServer(envExtra = {}) {
   const child = spawn(process.execPath, [join(REPO, 'lib', 'server.mjs')], {
     cwd: REPO,
-    env: { ...process.env, HOME: FAKE_HOME, DSH_ADAPTER_HUB: DEAD_HUB, PATH: BIN + ':' + process.env.PATH, ...envExtra },
+    env: { ...process.env, HOME: FAKE_HOME, DSH_ADAPTER_HUB: DEAD_HUB, PATH: BIN + delimiter + process.env.PATH, ...envExtra },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const client = makeClient(child);
@@ -208,6 +205,9 @@ check(DEFAULT_ORIGIN_DEPTH_LIMIT === 3, 'A0 depth limit default is 3', 'DEFAULT_
 }
 
 // ================= PHASE B: bundled server end-to-end (fake agy) =================
+if (IS_WINDOWS) {
+  sec('Phase B — skipped on Windows (the fake agy double is a POSIX shell script)');
+} else {
 sec('Phase B — bundled MCP server end-to-end with fake agy');
 
 // B1: depth-exceeded through the real tool, with a 3-hop inherited chain
@@ -339,6 +339,7 @@ sec('Phase B — bundled MCP server end-to-end with fake agy');
   check(again.json?.status === 'done', 'B8 same-cwd dispatch succeeds after the timeout settled (lock released)');
   srv.stop();
 }
+} // end Phase B (skipped on Windows)
 
 // ================= PHASE C: hub path with a mock hub =================
 sec('Phase C — hub path (in-process mock hub; the live hub is never contacted)');

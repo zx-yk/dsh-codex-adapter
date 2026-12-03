@@ -27,6 +27,7 @@ process.env.DSH_ADAPTER_LOCK_DIR = join(TEST_HOME, '.config', 'dsh-adapter', 'cw
 const {
   cliFallbackText,
   createNdjsonLineReader,
+  cmdShimHint,
   killGroup,
   taskkillArgs,
   startCliJob,
@@ -112,6 +113,49 @@ test('Windows ends the whole tree with taskkill /T /F, never a negative process 
 
 test('taskkill arguments target the pid and its descendants, forcibly', () => {
   assert.deepEqual(taskkillArgs(4242), ['/PID', '4242', '/T', '/F']);
+});
+
+// Node cannot start a .cmd/.bat without a shell, and cmd.exe was measured to
+// corrupt the task (%VAR% expansion, truncation at the first newline). The
+// adapter therefore refuses - but it must name the shim so the failure is
+// actionable instead of a bare ENOENT. Resolution is pure, so it is pinned
+// here on every platform.
+test('cmdShimHint is inert off Windows', () => {
+  assert.equal(cmdShimHint('agy', { platform: 'linux', fileExists: () => true }), null);
+});
+
+test('cmdShimHint finds a .cmd shim on PATH and reports its absolute path', () => {
+  const seen = [];
+  const hint = cmdShimHint('agy', {
+    platform: 'win32',
+    env: { PATH: 'C:\\Windows;C:\\Users\\me\\AppData\\Roaming\\npm', PATHEXT: '.COM;.EXE;.BAT;.CMD' },
+    // Windows paths are case-insensitive; PATHEXT spells the extension .CMD.
+    // Only the npm directory holds the shim: C:\\Windows must not match, or
+    // the resolver would report the wrong directory.
+    fileExists: (p) => { seen.push(p); return p.toLowerCase() === 'c:\\users\\me\\appdata\\roaming\\npm\\agy.cmd'; },
+  });
+  assert.ok(hint && hint.toLowerCase() === 'c:\\users\\me\\appdata\\roaming\\npm\\agy.cmd', 'resolves to the npm shim');
+  assert.ok(seen.some((p) => p.toLowerCase() === 'c:\\users\\me\\appdata\\roaming\\npm\\agy.cmd'),
+    'the .cmd candidate on PATH was probed');
+  assert.ok(seen.every((p) => p.toLowerCase().startsWith('c:\\windows\\') || p.toLowerCase().startsWith('c:\\users\\me\\appdata\\roaming\\npm\\')),
+    'only PATH directories are probed');
+});
+
+test('cmdShimHint prefers a real .exe and stays silent about it', () => {
+  const hint = cmdShimHint('agy', {
+    platform: 'win32',
+    env: { PATH: 'C:\\tools', PATHEXT: '.COM;.EXE;.BAT;.CMD' },
+    fileExists: (p) => p === 'C:\\tools\\agy.exe' || p === 'C:\\tools\\agy.cmd',
+  });
+  assert.equal(hint, null, 'an .exe match is not a shim problem');
+});
+
+test('cmdShimHint handles an absolute .cmd path and ignores missing files', () => {
+  assert.equal(
+    cmdShimHint('C:\\tools\\agy.cmd', { platform: 'win32', env: {}, fileExists: (p) => p.toLowerCase() === 'c:\\tools\\agy.cmd' }),
+    'C:\\tools\\agy.cmd',
+  );
+  assert.equal(cmdShimHint('agy', { platform: 'win32', env: { PATH: 'C:\\nowhere' }, fileExists: () => false }), null);
 });
 
 test('POSIX keeps the detached process-group kill', () => {
