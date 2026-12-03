@@ -692,6 +692,15 @@ export class WorkerRegistry {
       : DEFAULT_STALL_SECONDS;
     const now = Date.now();
     for (const job of this.jobs.values()) {
+      // A job already marked terminal but still disposing is the retry case:
+      // its first dispose() rejected, so the sweep must try again. Without
+      // this branch the retry inside disposeJob() could never run (the loop
+      // used to skip every non-running job), and the cwd lock stayed held for
+      // the lifetime of the process.
+      if (job.status !== 'running' && job.disposing === true && job.handle) {
+        this.disposeJob(job);
+        continue;
+      }
       const expiry = job.status === 'running' && job.lease && now > job.lease.expiresAt ? { kind: 'lease', reason: 'lease expired: dispatcher stopped polling' } : null;
       const problem = expiry ?? jobProblem(job, now, stall);
       if (!problem) continue;
@@ -703,16 +712,53 @@ export class WorkerRegistry {
       // flip alone is not proof that the old session stopped writing.
       job.disposing = true;
       this.publish();
-      const handle = job.handle;
-      let disposal;
-      try { disposal = Promise.resolve(handle?.dispose?.()); }
-      catch { disposal = Promise.resolve(); }
-      disposal
-        .then(() => { job.disposing = false; job.handle = null; this.publish(); this.scheduleIdleRelease(job); })
-        .catch(() => { /* keep disposing=true: the runtime may still be alive */ });
+      this.disposeJob(job);
       for (const w of job.waiters.splice(0)) w();
     }
     this.pruneSettled(now);
+  }
+
+  /**
+   * Dispose a stopped job's runtime, retrying on later sweeps.
+   *
+   * A rejected dispose() used to leave disposing=true forever with no retry:
+   * hubViewTerminal() then never called the job terminal, so the cwd lock was
+   * never released and every later dispatch into that workspace was refused
+   * for the rest of the process lifetime. Retry a few times (the runtime may
+   * still be shutting down), then give up loudly: releasing the lock after a
+   * bounded window is strictly better than wedging the workspace forever, and
+   * the failure is recorded on the job so the board can show it.
+   */
+  disposeJob(job) {
+    const handle = job.handle;
+    const attempts = (job._disposeAttempts ?? 0) + 1;
+    job._disposeAttempts = attempts;
+    let disposal;
+    try { disposal = Promise.resolve(handle?.dispose?.()); }
+    catch (err) { disposal = Promise.reject(err); }
+    disposal
+      .then(() => {
+        job.disposing = false;
+        job._disposeAttempts = 0;
+        job.handle = null;
+        this.publish();
+        this.scheduleIdleRelease(job);
+      })
+      .catch((err) => {
+        if (attempts < 3) {
+          // Keep disposing=true (the runtime may still be alive) and let the
+          // next watchdog sweep retry; the cwd lock stays held in the meantime.
+          job._disposeError = err?.message ?? String(err);
+          return;
+        }
+        // Bounded give-up: stop claiming the workspace. The handle is dropped
+        // so the next sweep can prune the job; the error is kept for the board.
+        job.disposing = false;
+        job.handle = null;
+        job._disposeError = err?.message ?? String(err);
+        this.publish();
+        this.scheduleIdleRelease(job);
+      });
   }
 
   /**
