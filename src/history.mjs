@@ -104,6 +104,17 @@ function pruneIfNeeded() {
 export function appendHistory(job) {
   if (synthetic(job)) return;
   mkdirSync(CONFIG_DIR, { recursive: true });
+  // De-duplicate against the file, not against a caller's cached id set.
+  // jobs.mjs and hub/index.mjs each snapshot readHistoryIds() at module load
+  // and then own independent copies; the same settled job reaching both
+  // appendHistory calls wrote two identical lines (observed: 2 rows for one
+  // job), which inflated every count on the history board. The check is
+  // cheap (one read per settle) and is the only place that sees the truth.
+  if (job?.id) {
+    try {
+      if (readHistoryIds().has(job.id)) return;
+    } catch { /* unreadable history: fall through and append */ }
+  }
   appendFileSync(FILE, JSON.stringify(historyRecord(job)) + '\n');
   if (recordCount !== null) recordCount += 1;
   appendsSinceSync += 1;
