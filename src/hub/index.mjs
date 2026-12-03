@@ -377,6 +377,10 @@ export class WorkerRegistry {
     // One canonical form for the job, the advisory lock and the workspace
     // lookup: D:/x and D:\x must map to the same workspace on Windows.
     const cwdPath = canonicalCwd(cwd);
+    // Fast-fail before the awaited loader/preset work below. This is NOT the
+    // authoritative check: it runs before two awaits, so a second spawn can
+    // slip past it. The binding check is repeated synchronously right before
+    // the job is registered (see below).
     if (!allowConcurrentCwd) {
       const holder = [...this.jobs.values()].find((j) => j.status === 'running' && j.cwd === cwdPath);
       if (holder) throw new Error(`workspace ${cwdPath} is already held by running job ${holder.id}`);
@@ -407,6 +411,15 @@ export class WorkerRegistry {
     const presetId = presets === undefined
       ? undefined
       : (await presets.resolve(!wanted || wanted === 'default' ? undefined : wanted)).id;
+    // Authoritative same-workspace check. Nothing may be awaited between this
+    // test and the registration on the next lines: the earlier check sits
+    // before `loader.await()` and `presets.resolve()`, so two concurrent
+    // spawns for one cwd both passed it and both wrote the workspace — exactly
+    // the corruption the guardrail exists to prevent.
+    if (!allowConcurrentCwd) {
+      const holder = [...this.jobs.values()].find((j) => j.status === 'running' && j.cwd === cwdPath);
+      if (holder) throw new Error(`workspace ${cwdPath} is already held by running job ${holder.id}`);
+    }
     this.jobs.set(id, job);
     this.sessionJobs.set(sessionId, job);
 
