@@ -41,8 +41,18 @@ function backup(file) {
 
 function writeAtomic(file, data) {
   const temp = `${file}.tmp-${process.pid}`;
-  fsWriteFileSync(temp, data);
-  renameSync(temp, file);
+  try {
+    fsWriteFileSync(temp, data);
+    renameSync(temp, file);
+  } catch (error) {
+    // A failed write/rename must not leave a .tmp-<pid> next to the user's
+    // config: installers run repeatedly, and a read-only target (a manually
+    // locked config.toml is common) used to accumulate one stale temp file per
+    // attempt while the real error scrolled past. Clean up, then say which
+    // file failed so the message is actionable.
+    try { rmSync(temp, { force: true }); } catch {}
+    throw new Error(`cannot write ${file}: ${error?.message ?? error}`);
+  }
 }
 
 function readJson(file, fallback, strict = false) {
