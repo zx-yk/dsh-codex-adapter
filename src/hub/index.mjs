@@ -1245,7 +1245,15 @@ export async function apply(ctx) {
           }
           if (req.method === 'GET' && parts.length === 2 && parts[1] === 'log') {
             const job = hub.jobs.get(parts[0]);
-            if (!job) return sendJson(res, 404, { ok: false, error: 'no such job' });
+            if (!job) {
+              // Same contract as GET /jobs/:id: another writer's job has no
+              // local handle, but its snapshot is readable. Returning 404 here
+              // made dsh_worker_log unusable for every job that was not spawned
+              // by this exact hub process, while the sibling read route worked.
+              const foreign = readMergedStatus({ excludeWriter: hub.shard.writer }).find((j) => j.id === parts[0]);
+              if (foreign) return sendJson(res, 200, { ok: true, job: foreign, foreign: true, log: (foreign.events ?? []).slice(-200) });
+              return sendJson(res, 404, { ok: false, error: 'no such job' });
+            }
             return sendJson(res, 200, { ok: true, job: hub.view(job, true), log: (job.events ?? []).slice(-200) });
           }
           if (req.method === 'POST' && parts.length === 2 && parts[1] === 'message') {
