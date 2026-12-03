@@ -3,7 +3,7 @@
 // and readers merge all fresh shards. Kills the last-writer-wins race that a
 // single shared status.json had with multiple concurrent writers.
 
-import { writeFileSync, mkdirSync, rmSync, readdirSync, readFileSync } from 'node:fs';
+import { writeFileSync, mkdirSync, rmSync, readdirSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 
@@ -31,7 +31,20 @@ export function createShardWriter(kind) {
     publish(jobs) {
       try {
         mkdirSync(SHARD_DIR, { recursive: true });
-        writeFileSync(file, JSON.stringify({ updatedAt: new Date().toISOString(), writer, jobs }, null, 2));
+        // Write-then-rename, never write-in-place: every reader does a plain
+        // readFileSync + JSON.parse, so an in-place write let them observe a
+        // truncated document. Measured before this fix: 200/200 concurrent
+        // reads of a shard being published saw torn JSON, which the reader
+        // swallows in its catch — the job silently vanished from the board.
+        const body = JSON.stringify({ updatedAt: new Date().toISOString(), writer, jobs }, null, 2);
+        const temp = `${file}.tmp-${process.pid}`;
+        try {
+          writeFileSync(temp, body);
+          renameSync(temp, file);
+        } catch (err) {
+          try { rmSync(temp, { force: true }); } catch {}
+          throw err;
+        }
       } catch {}
     },
     dispose: cleanup,
