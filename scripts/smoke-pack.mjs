@@ -288,6 +288,26 @@ for (const file of readmes) {
 }
 console.log('[smoke:pack] payload guard OK: client, MCP manifest, plugin manifests, bundle configs and NOTICE present; all ' + readmes.length + ' README version badges match');
 
+// A README that links docs/COMPATIBILITY.md is a promise the tarball keeps it.
+// `files` shipped only docs/images, so every doc link in every README 404'd for
+// npm users while the repo checkout looked fine. Follow each local doc link in
+// the shipped READMEs and require the target to exist in the installed copy.
+{
+  const docLink = /\]\((?:\.\/)?(docs\/[^)\s#]+)/g;
+  const missing = new Set();
+  for (const file of readmes) {
+    const text = readFileSync(join(pkgDir, file), 'utf8');
+    for (const m of text.matchAll(docLink)) {
+      const rel = m[1];
+      if (!existsSync(join(pkgDir, rel))) missing.add(rel);
+    }
+  }
+  if (missing.size > 0) {
+    fail('README links point at docs missing from the tarball: ' + [...missing].sort().join(', ') + ' - add them to package.json files');
+  }
+  console.log('[smoke:pack] docs guard OK: every docs/ link in the shipped READMEs resolves inside the tarball');
+}
+
 // ---------------------------------------------------------------------------
 // 4+5. Both server entry points must serve the full roster. src/ needs the
 // installed zod + MCP SDK; lib/ is the self-contained bundle. Either one
