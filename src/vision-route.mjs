@@ -44,7 +44,7 @@ function isTranscriptFor(block, imageBlock) {
  * transcription that follows each one already carries the content, so the image
  * block is dropped rather than replaced with a placeholder.
  */
-function stripImages(content, visionEnabled = true) {
+export function stripImages(content, visionEnabled = true) {
   if (!Array.isArray(content)) return content;
   if (!content.some((b) => b?.type === 'image')) return content;
   if (!visionEnabled) {
@@ -52,12 +52,25 @@ function stripImages(content, visionEnabled = true) {
       ? { type: 'text', text: tr('[视觉桥已关闭，图片未分析]', '[vision bridge disabled — image not analyzed]') }
       : b);
   }
-  const hasTranscript = content.some((b) => b?.type === 'text' && TRANSCRIPT_MARKERS.some((m) => b.text?.startsWith(m)));
-  const out = content.filter((b) => b?.type !== 'image');
-  if (out.length > 0 && hasTranscript) return out;
-  return content.map((b) => b?.type === 'image'
-    ? { type: 'text', text: tr('[图片未转写，当前模型看不到它]', '[image not transcribed; this model cannot see it]') }
-    : b);
+  // Per image, not per message: the transcription the pre-step hook writes sits
+  // directly after its image. A message holding two pictures where only one was
+  // transcribed used to pass the old "any transcript in this content?" test and
+  // drop BOTH images — the untranscribed one vanished with no placeholder, so
+  // the model silently lost it and nothing said so.
+  const hasTranscriptFor = (block, index) => {
+    const next = content[index + 1];
+    return isTranscriptFor(next, block);
+  };
+  const out = [];
+  for (const [index, block] of content.entries()) {
+    if (block?.type !== 'image') { out.push(block); continue; }
+    if (hasTranscriptFor(block, index)) continue; // transcript carries the content
+    out.push({
+      type: 'text',
+      text: tr('[图片未转写，当前模型看不到它]', '[image not transcribed; this model cannot see it]'),
+    });
+  }
+  return out;
 }
 
 export function installVisionRoute(ctx, getConfig) {
