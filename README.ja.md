@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 現行プラグインリリース: <code data-adapter-version>0.2.10</code> &middot; 動作確認済み DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 現行プラグインリリース: <code data-adapter-version>0.2.11</code> &middot; 動作確認済み DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
