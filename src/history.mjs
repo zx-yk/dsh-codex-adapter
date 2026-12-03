@@ -72,22 +72,41 @@ export function readHistoryIds() {
   return ids;
 }
 
+// Two independent caps: MAX_BYTES protects the disk, MAX_RECORDS bounds the
+// board. A byte-only check let history.jsonl grow far past its documented
+// 2000-row cap (observed: 3000 rows, under 1 MB, never pruned), because small
+// records reach 2000 long before 8 MB. The count is tracked in memory and
+// re-synced from disk periodically so a second writer process cannot make it
+// drift far enough to defeat the cap.
+let recordCount = null;
+let appendsSinceSync = 0;
+
 function pruneIfNeeded() {
-  try {
-    if (statSync(FILE).size <= MAX_BYTES) return;
-  } catch { return; }
+  let size;
+  try { size = statSync(FILE).size; } catch { return; }
+  if (recordCount === null || appendsSinceSync >= 250) {
+    const actual = lines();
+    if (actual === null) return;
+    recordCount = actual.length;
+    appendsSinceSync = 0;
+  }
+  if (size <= MAX_BYTES && recordCount <= MAX_RECORDS) return;
   const all = lines();
   if (all === null) return;
   const kept = all.slice(-MAX_RECORDS);
   const temp = `${FILE}.tmp-${process.pid}`;
   writeFileSync(temp, kept.join('\n') + (kept.length ? '\n' : ''));
   renameSync(temp, FILE);
+  recordCount = kept.length;
+  appendsSinceSync = 0;
 }
 
 export function appendHistory(job) {
   if (synthetic(job)) return;
   mkdirSync(CONFIG_DIR, { recursive: true });
   appendFileSync(FILE, JSON.stringify(historyRecord(job)) + '\n');
+  if (recordCount !== null) recordCount += 1;
+  appendsSinceSync += 1;
   pruneIfNeeded();
 }
 
