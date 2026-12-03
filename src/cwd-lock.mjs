@@ -144,12 +144,20 @@ export function releaseCwdLockByJobId(jobId) {
   for (const [key, holder] of locks) {
     if (holder.jobId === jobId) { locks.delete(key); found = true; }
   }
-  try {
-    for (const name of readdirSync(LOCK_DIR)) {
-      if (!name.endsWith('.json')) continue;
-      while (true) { const raw = JSON.parse(readFileSync(join(LOCK_DIR, name), 'utf8')); if (raw?.jobId === jobId) { try { unlinkSync(join(LOCK_DIR, name)); } catch (e) { if (e?.code !== 'ENOENT') try { rmSync(join(LOCK_DIR, name), { force: true }); } catch {} } found = true; } break; }
-    }
-  } catch {}
+  let names = [];
+  try { names = readdirSync(LOCK_DIR); } catch { return found; }
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    // A corrupt lock file must not abort the scan: an unreadable shard next to
+    // a real one used to throw out of the loop, so the in-memory release above
+    // never ran either and the workspace stayed wedged. Isolate per file.
+    let raw;
+    try { raw = JSON.parse(readFileSync(join(LOCK_DIR, name), 'utf8')); } catch { continue; }
+    if (raw?.jobId !== jobId) continue;
+    try { unlinkSync(join(LOCK_DIR, name)); }
+    catch (e) { if (e?.code !== 'ENOENT') try { rmSync(join(LOCK_DIR, name), { force: true }); } catch {} }
+    found = true;
+  }
   return found;
 }
 
