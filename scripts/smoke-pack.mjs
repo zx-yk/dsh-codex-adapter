@@ -271,12 +271,22 @@ for (const rel of REQUIRED_FILES) {
   if (!existsSync(full)) fail('packed tarball is missing required file: ' + rel);
   if (statSync(full).size === 0) fail('packed tarball contains an empty required file: ' + rel);
 }
-const readme = readFileSync(join(installDir, 'node_modules', PKG_NAME, 'README.md'), 'utf8');
-const readmeVersion = /Latest: <code>([^<]+)<\/code>/.exec(readme)?.[1];
-if (readmeVersion !== installedPkg.version) {
-  fail('version mismatch: README says ' + (readmeVersion ?? 'no Latest badge') + ' but package.json says ' + installedPkg.version);
+// Every shipped README carries the plugin version in a stable marker. Checking
+// only README.md is how 13 translations kept advertising DSH 0.1.1-rc.1 and
+// README.zh.md kept saying 0.1.22 while the package was at 0.2.8.
+const pkgDir = join(installDir, 'node_modules', PKG_NAME);
+const readmes = readdirSync(pkgDir).filter((f) => /^README(\.[A-Za-z-]+)*\.md$/.test(f)).sort();
+if (readmes.length < 15) {
+  fail('packed tarball ships only ' + readmes.length + ' README files; expected README.md plus 14 translations');
 }
-console.log('[smoke:pack] payload guard OK: client, MCP manifest, plugin manifests, bundle configs and NOTICE present; README version matches');
+for (const file of readmes) {
+  const text = readFileSync(join(pkgDir, file), 'utf8');
+  const found = /<code data-adapter-version>([^<]+)<\/code>/.exec(text)?.[1];
+  if (found !== installedPkg.version) {
+    fail('version mismatch: ' + file + ' says ' + (found ?? 'no version marker') + ' but package.json says ' + installedPkg.version);
+  }
+}
+console.log('[smoke:pack] payload guard OK: client, MCP manifest, plugin manifests, bundle configs and NOTICE present; all ' + readmes.length + ' README version badges match');
 
 // ---------------------------------------------------------------------------
 // 4+5. Both server entry points must serve the full roster. src/ needs the

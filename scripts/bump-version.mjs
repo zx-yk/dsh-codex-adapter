@@ -6,13 +6,13 @@
 //   node scripts/bump-version.mjs patch      # 0.1.1 -> 0.1.2
 //
 // smoke-pack asserts that package.json, .claude-plugin/plugin.json,
-// src/server.mjs, the built lib/server.mjs and the README's Latest badge all
-// report the same version, so a release that edits only package.json fails the
-// gate. This script keeps them in sync and rebuilds the bundle; commit the
-// result before publishing.
+// src/server.mjs, the built lib/server.mjs and every README badge all report
+// the same version, so a release that edits only package.json fails the gate.
+// This script keeps them in sync and rebuilds the bundle; commit the result
+// before publishing.
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -56,8 +56,13 @@ const edits = [
   ['package.json', (s) => s.replace(`"version": "${current}"`, `"version": "${next}"`)],
   ['.claude-plugin/plugin.json', (s) => s.replace(`"version": "${current}"`, `"version": "${next}"`)],
   ['src/server.mjs', (s) => s.replace(`version: '${current}'`, `version: '${next}'`)],
-  ['README.md', (s) => s.replace(`Latest: <code>${current}</code>`, `Latest: <code>${next}</code>`)],
 ];
+
+// README badges are matched by a stable marker, not by their localized label:
+// the 15 translations phrase "latest" differently (Latest / 当前版本 / Aktuelles
+// Plugin-Release …), and README.zh.md once drifted to 0.1.22 while the package
+// was at 0.2.8 because only the English file was updated.
+const readmeMarker = /<code data-adapter-version>[^<]+<\/code>/g;
 
 for (const [file, edit] of edits) {
   const path = join(ROOT, file);
@@ -65,6 +70,23 @@ for (const [file, edit] of edits) {
   const after = edit(before);
   if (after === before) {
     console.error(`could not find version ${current} in ${file}`);
+    process.exit(1);
+  }
+  writeFileSync(path, after);
+  console.log(`updated ${file}`);
+}
+
+const readmes = readdirSync(ROOT).filter((f) => /^README(\.[A-Za-z-]+)*\.md$/.test(f)).sort();
+if (readmes.length < 15) {
+  console.error(`expected at least 15 README files, found ${readmes.length}`);
+  process.exit(1);
+}
+for (const file of readmes) {
+  const path = join(ROOT, file);
+  const before = readFileSync(path, 'utf8');
+  const after = before.replace(readmeMarker, `<code data-adapter-version>${next}</code>`);
+  if (after === before) {
+    console.error(`could not find the version marker in ${file}`);
     process.exit(1);
   }
   writeFileSync(path, after);

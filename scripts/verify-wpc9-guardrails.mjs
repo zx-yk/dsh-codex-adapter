@@ -24,6 +24,18 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 
+// The double is a shell script copied onto PATH as `agy`. Windows has no
+// executable bit and `spawn` cannot start a .sh/.cmd shim without a shell, so
+// every dispatch below would fail for a reason unrelated to the guardrails.
+// Fail loudly instead of reporting thirteen misleading dispatch failures; the
+// same invariants are covered on Windows by the unit suites (see
+// docs/KNOWN-ISSUES.md).
+if (process.platform === 'win32') {
+  console.error('verify-wpc9: POSIX-only (the fake agy CLI is a shell script; Windows cannot spawn it).');
+  console.error('Run this on Linux/macOS before a release. Unit coverage: tests/cli-workers.test.mjs, tests/cwd-lock-*.test.mjs.');
+  process.exit(2);
+}
+
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const WORK = mkdtempSync(join(tmpdir(), 'wpc9-verify-'));
 const FAKE_HOME = join(WORK, 'home');

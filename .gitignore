@@ -8,3 +8,17 @@ node_modules/
 
 # logo design iterations stay local
 docs/images/dsh-adapter-logo-v*.png
+
+# Windows device names: a stray "> CON" redirect creates an unusable st_char
+# entry that no checkout can restore.
+/CON
+/PRN
+/AUX
+/NUL
+
+# Scratch verification file used by ad-hoc WPC runs
+/.verify-tmp.mjs
+
+# Packed tarballs from local releases
+/dist/
+*.tgz

@@ -14,10 +14,12 @@ update the other:
 ```bash
 cd D:\\123\\pc-fix\\dsh-codex-adapter
 npm test
+npm run verify            # client + process-endpoint checks (all platforms)
+npm run verify:guardrails # recursion guard + cwd lock (POSIX only, see below)
 npm run build
 npm run smoke:pack
 node scripts/bump-version.mjs X.Y.Z
-# bump-version rebuilds and updates README Latest; commit the generated files
+# bump-version rebuilds the bundle and rewrites every README badge; commit the generated files
 git add -A
 git commit -m "release: vX.Y.Z"
 git tag -a vX.Y.Z -m vX.Y.Z
@@ -29,6 +31,22 @@ npm publish --access public --tag latest
 After the tag push, open **Actions → github-release** and confirm the run
 created `vX.Y.Z`. Do not stop at `npm publish`: npm, git tags and GitHub
 Releases are three different destinations.
+
+## What bump-version and smoke-pack now guard
+
+`bump-version` rewrites the version in `package.json`, the plugin manifest,
+`src/server.mjs` **and every README** (15 files), matched through the stable
+`<code data-adapter-version>` marker rather than the localized "latest" label.
+`smoke-pack` fails when any shipped README's marker disagrees with
+`package.json`, so a translation can no longer keep advertising an older
+release (README.zh.md once said 0.1.22 while the package was at 0.2.8).
+
+`npm run verify:guardrails` drives the real bundled server against a fake
+`agy` CLI. That double is a shell script, which Windows cannot execute through
+`spawn`, so the script exits 2 there with an explanation instead of failing
+thirteen dispatch checks; run it on Linux/macOS, or rely on
+`tests/cli-workers.test.mjs` + `tests/readme-consistency.test.mjs` on Windows.
+See [KNOWN-ISSUES.md](./KNOWN-ISSUES.md).
 
 ## Missing/backfilled releases
 

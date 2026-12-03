@@ -1,7 +1,8 @@
 // CLI workers are killed through their process group on POSIX. Windows has no
-// POSIX process groups: process.kill(-pid) throws there, and because killGroup
-// swallowed it the CLI process survived every timeout and cancel. The platform
-// branch and the grok fallback are pure enough to drive with stubs.
+// POSIX process groups: process.kill(-pid) throws there, and signalling the
+// direct child leaves the real CLI alive (npm installs agy/grok as .cmd shims
+// that run the CLI as a grandchild). killGroup therefore ends the tree with
+// taskkill /T /F there. Both branches are pure enough to drive with stubs.
 //
 // The settlement tests below drive a fake child process. They reproduce the
 // real race without a CLI or network: Node may emit stdout 'data' after
@@ -27,6 +28,7 @@ const {
   cliFallbackText,
   createNdjsonLineReader,
   killGroup,
+  taskkillArgs,
   startCliJob,
 } = await import('../src/cli-workers.mjs');
 const { cancelJob } = await import('../src/jobs.mjs');
@@ -90,7 +92,8 @@ function record(value) {
   return JSON.stringify(value);
 }
 
-test('Windows signals the child itself and never a negative process group', () => {
+test('Windows ends the whole tree with taskkill /T /F, never a negative process group', () => {
+  const treeKills = [];
   const childSignals = [];
   const groupSignals = [];
   killGroup(
@@ -98,11 +101,17 @@ test('Windows signals the child itself and never a negative process group', () =
     {
       platform: 'win32',
       kill: (pid, signal) => groupSignals.push([pid, signal]),
+      killTree: (pid) => { treeKills.push(pid); return true; },
       schedule: immediate,
     },
   );
-  assert.deepEqual(childSignals, ['SIGTERM', 'SIGKILL']);
+  assert.deepEqual(treeKills, [4242], 'the tree must be killed by pid');
   assert.deepEqual(groupSignals, [], 'negative-pid group kill must not be attempted on Windows');
+  assert.deepEqual(childSignals, ['SIGKILL'], 'a SIGKILL backstop remains for a refused taskkill');
+});
+
+test('taskkill arguments target the pid and its descendants, forcibly', () => {
+  assert.deepEqual(taskkillArgs(4242), ['/PID', '4242', '/T', '/F']);
 });
 
 test('POSIX keeps the detached process-group kill', () => {

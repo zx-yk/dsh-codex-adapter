@@ -29,7 +29,7 @@
 // run with a quiet CLI may false-positive, but the process is still alive and
 // job.status stays "running"). dsh_worker_status surfaces liveness + activity.
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { resolve } from 'node:path';
 import { resolveProfile } from './worker-profiles.mjs';
@@ -46,23 +46,45 @@ const STDERR_TAIL_BYTES = 4_096;
 
 let nextCliId = 1;
 
+/** Arguments for a whole-tree kill on Windows. Exported so the kill path stays testable. */
+export function taskkillArgs(pid) {
+  return ['/PID', String(pid), '/T', '/F'];
+}
+
+/**
+ * End a CLI's whole process tree on Windows. Returns whether taskkill reported
+ * success. `taskkill` is a system binary and resolves without a shell.
+ */
+export function taskkillTree(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    const r = spawnSync('taskkill', taskkillArgs(pid), { windowsHide: true, stdio: 'ignore' });
+    return r.status === 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * SIGTERM the process group, SIGKILL it after a grace period. Never throws.
  *
- * Windows has no POSIX process groups: process.kill(-pid) fails with ESRCH
- * and the child (and every timeout/cancel) would silently leave the CLI
- * process running. Signal the child itself there. `child.kill` terminates the
- * direct CLI process; the detach semantics still apply on POSIX.
+ * Windows has no POSIX process groups: process.kill(-pid) fails with ESRCH,
+ * and child.kill only reaches the direct process. An npm-installed `agy` /
+ * `grok` is a .cmd shim whose real CLI is a grandchild, so signalling the
+ * child left the actual run (and its writes in the workspace) alive after
+ * every timeout and cancel. kill-tree is therefore the primary path there;
+ * the SIGKILL backstop remains for a taskkill that is missing or refused.
  * Options are injectable for tests.
  */
 export function killGroup(child, {
   platform = process.platform,
   kill = process.kill,
   childKill = (signal) => child.kill?.(signal),
+  killTree = taskkillTree,
   schedule = setTimeout,
 } = {}) {
   if (platform === 'win32') {
-    try { childKill('SIGTERM'); } catch {}
+    try { killTree(child.pid); } catch {}
     const t = schedule(() => { try { childKill('SIGKILL'); } catch {} }, SIGKILL_GRACE_MS);
     t?.unref?.();
     return;
