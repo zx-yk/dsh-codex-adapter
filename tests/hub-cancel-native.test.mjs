@@ -67,7 +67,7 @@ test('idle_release_seconds: 0 still disposes on idle (explicit config wins)', as
   assert.equal(disposedCount(), 1, 'a zero idle window is a deliberate immediate release');
 });
 
-test('interrupt aborts the turn and then steers, so the correction is not lost', async () => {
+test('interrupt queues the correction BEFORE cancelling the turn', async () => {
   const r = registry();
   const calls = [];
   const { job } = runningJob('hub-2', calls);
@@ -77,8 +77,13 @@ test('interrupt aborts the turn and then steers, so the correction is not lost',
   const cancelAt = calls.findIndex((c) => c[0] === 'cancel');
   const steerAt = calls.findIndex((c) => c[0] === 'steer');
   assert.ok(cancelAt !== -1, 'interrupt must cancel the active turn');
-  assert.ok(steerAt > cancelAt, 'the steer is queued AFTER the cancel settles');
+  // ORDER IS THE BUG: cancel() marks the job 'cancelled' synchronously, so a
+  // steer issued after it is dropped and the correction silently vanishes.
+  // Steer first, then cancel with keepInbox so the inbox survives the abort.
+  assert.ok(steerAt !== -1 && steerAt < cancelAt, 'the steer must be queued BEFORE the cancel');
   assert.match(calls[steerAt][1], /do X instead/);
+  const cancelCall = calls[cancelAt];
+  assert.equal(cancelCall[2], true, 'cancel must pass keepInbox so the queued steer survives');
 });
 
 test('default message mode steers without cancelling', async () => {

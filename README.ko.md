@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 현재 plugin 릴리스: <code data-adapter-version>0.2.12</code> &middot; DSH <code>0.2.2-rc.1+</code>에서 테스트됨</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 현재 plugin 릴리스: <code data-adapter-version>0.2.13</code> &middot; DSH <code>0.2.2-rc.1+</code>에서 테스트됨</sub>
 </p>
 
 <p align="center">

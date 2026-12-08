@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { isAbsoluteCwd, canonicalCwd } from '../paths.mjs';
+import { cwdOverlaps } from '../cwd-lock.mjs';
 import { createShardWriter, readMergedStatus } from '../status-shard.mjs';
 import { procAlive, killWorkerProcess, parsePid, ProcKillRefused } from '../proc-kill.mjs';
 import { installWorkerQuestionHandoff } from '../worker-question.mjs';
@@ -167,6 +168,11 @@ export class WorkerRegistry {
       deadlineAt: job.deadlineAt ?? null, staleSeconds: quietSeconds(job),
       eventSeq: job.eventSeq ?? 0, events: (job.events ?? []).slice(-12),
       disposing: job.disposing === true,
+      // A cancelled job that keeps its agent warm still owns the workspace:
+      // continueJob() can resume that very agent and write again. Reporting it
+      // as terminal released the cwd lock while a live session still held the
+      // tree (measured: hubViewTerminal() === true with the handle warm).
+      workspaceHeld: job.workspaceHeld === true,
       continued_from: job.continued_from ?? null,
       failure_kind: job.failureKind ?? null,
       messages: job.messages ?? { delivered: 0, pending: 0, refused: 0 },
@@ -567,6 +573,8 @@ export class WorkerRegistry {
     if (job._idleTimer) { clearTimeout(job._idleTimer); job._idleTimer = undefined; }
     const handle = job.handle;
     job.handle = null;
+    // Releasing the handle ends any warm-session claim on the workspace.
+    job.workspaceHeld = false;
     if (handle) { try { Promise.resolve(handle.dispose()).catch(() => {}); } catch {} }
   }
 
@@ -595,23 +603,23 @@ export class WorkerRegistry {
     const message = Object.freeze({ ...userMessage(String(text)), source: { kind: 'dsh-adapter-orchestrator' } });
     const delivery = mode === 'interrupt' ? 'interrupted' : 'steered';
     if (mode === 'interrupt') {
-      // Abort the active turn but keep the inbox so the steer below survives.
-      // A host without cancel() still gets the steer path, which is strictly
-      // better than failing the call.
+      // ORDER MATTERS: steer BEFORE cancel.
+      //
+      // The first version cancelled, then steered. cancel() marks the job
+      // 'cancelled' synchronously, so the "did the job settle?" check right
+      // after it was always true and the steer was never delivered — the
+      // interrupt looked accepted while the correction was silently dropped.
+      // Queueing the steer first, then cancelling with keepInbox, means the
+      // abort releases the turn and the driver picks the correction up on the
+      // next step.
+      agent.steer(message);
       if (typeof agent.cancel === 'function') {
         try { agent.cancel({ kind: 'user' }, { keepInbox: true }); } catch { /* older host: steer only */ }
       }
-      // A cancel and a steer racing in the same tick can drop the steer, so
-      // wait for the driver to reach idle before queueing it. Bounded: an
-      // unresponsive runtime must not hang the tool.
-      try { await Promise.race([agent.whenIdle(), new Promise((r) => setTimeout(r, 10_000))]); } catch { /* ignore */ }
-      if (job.status !== 'running') {
-        // The cancel settled the job before the steer landed. Put the text on
-        // the record so the caller can continue the session with it.
-        job.interruptedText = String(text);
-        this.publish();
-        return { accepted: true, job_id: id, message_id: message.id, delivery: 'interrupted-settled', note: 'the turn ended before the message landed; continue the job to deliver it' };
-      }
+      job.messages = job.messages ?? { delivered: 0, pending: 0, refused: 0 };
+      job.messages.delivered += 1;
+      this.publish();
+      return { accepted: true, job_id: id, message_id: message.id, delivery };
     }
     agent.steer(message);
     job.messages = job.messages ?? { delivered: 0, pending: 0, refused: 0 };
@@ -637,7 +645,7 @@ export class WorkerRegistry {
   }
 
   async startContinuation(previous, text, timeoutSeconds) {
-    const holder = [...this.jobs.values()].find((j) => j.id !== previous.id && j.status === 'running' && j.cwd === previous.cwd);
+    const holder = [...this.jobs.values()].find((j) => j.id !== previous.id && j.status === 'running' && cwdOverlaps(j.cwd, previous.cwd));
     if (holder) throw new Error(`workspace ${previous.cwd} is already held by running job ${holder.id}; refusing a second writer`);
     const newId = `hub-${this.nextId++}-${process.pid.toString(36)}-${Date.now().toString(36)}`;
     const timeout = Number(timeoutSeconds) > 0 ? Number(timeoutSeconds) : (Number(previous.timeoutSeconds) > 0 ? Number(previous.timeoutSeconds) : 1800);
@@ -654,6 +662,10 @@ export class WorkerRegistry {
     };
     this.jobs.set(newId, job);
     this.sessionJobs.set(previous.sessionId, job);
+    // The continuation writes the same workspace as the job it continues, so it
+    // must re-claim it. A warm handle (oldHandle) had workspaceHeld cleared by
+    // the idle release that kept it alive; a cold resume never had it at all.
+    job.workspaceHeld = true;
     const oldHandle = previous.handle;
     if (previous._idleTimer) { clearTimeout(previous._idleTimer); previous._idleTimer = undefined; }
     previous.handle = null;
@@ -880,7 +892,6 @@ export class WorkerRegistry {
     if (job.status !== 'running') { this.releaseIdle(job); return job; }
     if (job._idleTimer) { clearTimeout(job._idleTimer); job._idleTimer = undefined; }
     const agent = job.handle?.agent;
-    job.cancelRequested = true;
     // Mark the outcome now so a caller polling immediately sees "stopped";
     // the transcript and idle convergence continue in the background.
     job.status = 'cancelled';
@@ -904,7 +915,10 @@ export class WorkerRegistry {
       } catch { idle = false; }
       if (idle) {
         // The run() finally already settled the record; keep the handle so a
-        // continue reuses the same agent (no cold resume needed).
+        // continue reuses the same agent (no cold resume needed). The workspace
+        // stays claimed until that handle is actually released: this warm
+        // session can still be resumed by continueJob() and write again.
+        job.workspaceHeld = true;
         try { await this.ctx.sessions.flush(agent.session); } catch { /* best effort */ }
         this.scheduleIdleRelease(job);
         this.publish();

@@ -291,7 +291,12 @@ export function getCwdLocks() {
  * workspace during the disposal window.
  */
 export function hubViewTerminal(view) {
-  return Boolean(view) && view.originWriterAlive !== false && view.status !== 'running' && view.disposing !== true;
+  if (!Boolean(view) || view.originWriterAlive === false) return false;
+  // Cancelling with keepSession leaves the agent warm for dsh_worker_continue.
+  // That session can still write the workspace, so it is NOT settled: saying
+  // otherwise releases the cwd lock and lets a second writer in.
+  if (view.workspaceHeld === true) return false;
+  return view.status !== 'running' && view.disposing !== true;
 }
 
 /**
