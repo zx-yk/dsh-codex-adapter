@@ -18,7 +18,7 @@ import { prepareSandboxTemp } from './sandbox-temp.mjs';
 // switch to the plugin's own directory before any dispatch.
 const sandboxTemp = prepareSandboxTemp();
 
-const server = new McpServer({ name: 'dsh-adapter', version: '0.2.11' });
+const server = new McpServer({ name: 'dsh-adapter', version: '0.2.12' });
 
 const tierSchema = z.enum(['flash', 'pro']).optional().describe('Worker model tier. flash = mechanical, well-scoped work (single-file edits, lookups, formatting); pro = multi-file changes, debugging, design judgment. Omit to use the session default. Ignored when worker= is set.');
 const effortSchema = z.enum(['off', 'high', 'max']).optional().describe('Reasoning effort for the worker. Omit to use the session default. With worker= it only applies when passed explicitly and the profile supports it (agy maps to low/medium/high).');
@@ -190,6 +190,45 @@ async function acquireDispatchLock({ cwd, backend, mode, allowConcurrent }) {
   }
 }
 
+/**
+ * Wait for a promise but stop early when the MCP caller cancels the request.
+ *
+ * The MCP SDK hands every tool handler an AbortSignal in `extra.signal`. It
+ * fires when the client abandons the call — Codex pressing stop, a tool
+ * timeout on its side, a dropped connection. Ignoring it is what made a
+ * blocked dsh_run_worker sit for the full worker lifetime even though nobody
+ * was waiting any more: the adapter held the workspace lock and the model kept
+ * spending tokens for a caller that had already gone.
+ *
+ * Cancelling the WAIT is deliberately not the same as cancelling the WORKER:
+ * the worker is a first-class DSH session the user can still see and steer, so
+ * we detach and report the job id instead of killing it. Killing is an
+ * explicit decision (dsh_worker_cancel).
+ *
+ * @param promise the work to wait for
+ * @param signal the caller's abort signal (may be undefined)
+ * @returns { kind: 'settled', value } or { kind: 'aborted' }
+ */
+function waitAbortable(promise, signal) {
+  if (!signal) return promise.then((value) => ({ kind: 'settled', value }));
+  if (signal.aborted) return Promise.resolve({ kind: 'aborted' });
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const finish = (fn, arg) => {
+      if (done) return;
+      done = true;
+      try { signal.removeEventListener('abort', onAbort); } catch { /* ignore */ }
+      fn(arg);
+    };
+    const onAbort = () => finish(resolve, { kind: 'aborted' });
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => finish(resolve, { kind: 'settled', value }),
+      (err) => finish(reject, err),
+    );
+  });
+}
+
 function dispatchDisabled() {
   return text({
     error: 'worker dispatch is disabled for this session (set via dsh_worker_config). Report this to the user instead of doing the task yourself.',
@@ -215,7 +254,7 @@ server.registerTool('dsh_run_worker', {
     timeout_seconds: z.number().int().positive().max(7200).optional(),
     allow_concurrent_cwd: allowConcurrentCwdSchema,
   },
-}, async ({ task, tier, effort, worker, cwd, timeout_seconds, allow_concurrent_cwd }) => {
+}, async ({ task, tier, effort, worker, cwd, timeout_seconds, allow_concurrent_cwd }, extra) => {
   if (!sessionConfig.enabled) return dispatchDisabled();
   const workDir = resolveWorkerCwd(cwd);
   const e = effort ?? sessionConfig.default_effort;
@@ -236,7 +275,8 @@ server.registerTool('dsh_run_worker', {
       if (err instanceof CwdLockError) return text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder });
       throw err;
     }
-    await waitJob(job.id, timeout * 1000);
+    const waited = await waitAbortable(waitJob(job.id, timeout * 1000), extra?.signal);
+    if (waited.kind === 'aborted') return text({ ...jobView(job), detached: true, note: 'the caller cancelled the wait; the worker is still running — poll dsh_worker_result or stop it with dsh_worker_cancel' });
     const view = jobView(job, { withResult: true });
     if (view.status === 'running') return text({ ...view, note: `still running after ${timeout}s; poll with dsh_worker_result` });
     return text(view);
@@ -270,8 +310,14 @@ server.registerTool('dsh_run_worker', {
       // waits minutes would be cut by undici's 300 s header timeout and
       // reported as a bare "fetch failed" while the job kept running.
       let got;
-      try { got = await hub.get(spawned.id, timeout); }
+      try { got = await waitAbortable(hub.get(spawned.id, timeout), extra?.signal).then((w) => {
+        if (w.kind === 'aborted') throw Object.assign(new Error('caller cancelled the wait'), { code: 'ABORTED_WAIT' });
+        return w.value;
+      }); }
       catch (err) {
+        // The caller went away mid-wait. The worker is a visible DSH session,
+        // so report the id instead of pretending the dispatch failed.
+        if (err?.code === 'ABORTED_WAIT') return { view: { ...spawned, detached: true, note: 'the caller cancelled the wait; the worker is still running — poll dsh_worker_result or stop it with dsh_worker_cancel' } };
         // The worker did start; losing its id to a transient poll failure
         // would orphan a running job. Return the spawn claim plus the error.
         const message = String(err?.message ?? err);
@@ -290,7 +336,8 @@ server.registerTool('dsh_run_worker', {
       if (err instanceof CwdLockError) return { refusal: text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder }) };
       throw err;
     }
-    await waitJob(job.id, timeout * 1000);
+    const waited = await waitAbortable(waitJob(job.id, timeout * 1000), extra?.signal);
+    if (waited.kind === 'aborted') return { view: { ...jobView(job), detached: true, note: 'the caller cancelled the wait; the worker is still running — poll dsh_worker_result or stop it with dsh_worker_cancel' } };
     return { view: jobView(job, { withResult: true }) };
   };
 
@@ -521,10 +568,17 @@ server.registerTool('dsh_worker_result', {
     job_id: z.string(),
     wait_seconds: z.number().int().min(0).max(7200).default(0).describe('0 = return current state immediately'),
   },
-}, async ({ job_id, wait_seconds }) => {
+}, async ({ job_id, wait_seconds }, extra) => {
   if (job_id.startsWith('hub-')) {
     if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
-    const view = await hub.get(job_id, wait_seconds).catch((e) => ({ error: e.message }));
+    let view;
+    if (wait_seconds > 0) {
+      const waited = await waitAbortable(hub.get(job_id, wait_seconds), extra?.signal);
+      if (waited.kind === 'aborted') return text({ job_id, detached: true, note: 'the caller cancelled the wait; the job is unchanged — poll again with dsh_worker_result' });
+      view = waited.value;
+    } else {
+      view = await hub.get(job_id, 0).catch((e) => ({ error: e.message }));
+    }
     if (view && view.id) {
       attachOrigin(view, view.id);
       if (hubViewTerminal(view)) releaseCwdLockByJobId(job_id);
@@ -532,7 +586,12 @@ server.registerTool('dsh_worker_result', {
     return text(view);
   }
   if (!getJob(job_id)) return text({ error: `no such job: ${job_id}` });
-  const job = await waitJob(job_id, wait_seconds > 0 ? wait_seconds * 1000 : 1);
+  if (wait_seconds > 0) {
+    const waited = await waitAbortable(waitJob(job_id, wait_seconds * 1000), extra?.signal);
+    if (waited.kind === 'aborted') return text({ job_id, detached: true, note: 'the caller cancelled the wait; the job is unchanged — poll again with dsh_worker_result' });
+    return text(jobView(waited.value, { withResult: true }));
+  }
+  const job = await waitJob(job_id, 1);
   return text(jobView(job, { withResult: true }));
 });
 
@@ -575,17 +634,18 @@ server.registerTool('dsh_worker_log', {
 });
 
 server.registerTool('dsh_worker_message', {
-  title: 'Steer a running DSH worker',
-  description: 'Send a short correction or additional instruction to a RUNNING hub worker without starting a new dispatch. The worker receives it as steering before its next step. Use dsh_worker_continue for work that has already settled.',
+  title: 'Steer or interrupt a running DSH worker',
+  description: 'Reach a RUNNING hub worker without starting a new dispatch. mode="steer" (default) queues the text for the next step boundary, so the worker keeps the work it already did. mode="interrupt" aborts the active turn immediately and then delivers the text, for when the worker is heading the wrong way and a step boundary is too late. The session survives either way: dsh_worker_continue can follow up afterwards. Use dsh_worker_continue for work that has already settled.',
   inputSchema: {
     job_id: z.string(),
     message: z.string().min(1).max(16000),
+    mode: z.enum(['steer', 'interrupt']).optional().describe('steer = queue for the next step (keeps current work); interrupt = abort the active turn now, then deliver. Default steer.'),
   },
-}, async ({ job_id, message }) => {
+}, async ({ job_id, message, mode }) => {
   if (!job_id.startsWith('hub-')) return text({ error: 'live messages are only supported for hub jobs' });
   if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
   try {
-    return text(await hub.message(job_id, message));
+    return text(await hub.message(job_id, message, mode));
   } catch (err) { return text({ error: err?.message ?? String(err) }); }
 });
 

@@ -32,6 +32,11 @@ import { homedir } from 'node:os';
 
 const locks = new Map(); // canonical cwd -> holder
 const LOCK_DIR = process.env.DSH_ADAPTER_LOCK_DIR || join(homedir(), '.config', 'dsh-adapter', 'cwd-locks');
+// One cross-process mutex for the lock directory itself. Overlap detection
+// reads every other lock file, so two processes must not run acquire
+// concurrently: without it, both could scan, both see no overlap, and both
+// write — reintroducing exactly the same-tree race one layer down.
+const MUTEX = join(LOCK_DIR, '.mutex');
 
 function lockPath(key) {
   return join(LOCK_DIR, createHash('sha1').update(key).digest('hex') + '.json');
@@ -64,24 +69,92 @@ function staleHolder(key) {
 function writeLockFile(key, holder) {
   try { mkdirSync(LOCK_DIR, { recursive: true }); writeFileSync(lockPath(key), JSON.stringify({ ...holder, pid: process.pid })); } catch { /* disk lock best-effort */ }
 }
-function acquireDiskLock(key, holder) {
+/** Synchronous sleep: acquireCwdLock is sync, so it cannot await a mutex. */
+function sleepSync(ms) {
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* no SAB: busy spin below */ }
+}
+
+/**
+ * Run fn while holding the lock-directory mutex, or after a bounded wait when
+ * another process holds it. Best effort by design: a directory that cannot be
+ * locked must not turn a dispatch into a hang, and the per-key 'wx' create is
+ * still atomic on its own.
+ */
+function withDirMutex(fn) {
   mkdirSync(LOCK_DIR, { recursive: true });
+  let held = false;
+  const deadline = Date.now() + 5000;
   for (;;) {
     try {
-      const fd = openSync(lockPath(key), 'wx');
-      // Write the payload through the same exclusive descriptor: opening then
-      // closing empty lets a concurrent process mistake our half-created lock
-      // for a stale one and remove it.
-      writeFileSync(fd, JSON.stringify({ ...holder, pid: process.pid }));
-      closeSync(fd);
-      return;
+      const fd = openSync(MUTEX, 'wx');
+      try { writeFileSync(fd, String(process.pid)); } finally { closeSync(fd); }
+      held = true;
+      break;
     } catch (err) {
-      if (err?.code !== 'EEXIST') return; // no disk lock available; memory remains
-      if (staleHolder(key)) continue;
-      const existing = readLockFile(key) ?? { cwd: key, jobId: null, backend: 'unknown', mode: 'unknown', startedAt: null };
-      throw new CwdLockError(existing);
+      if (err?.code !== 'EEXIST') break; // cannot lock: proceed unlocked
+      let stale = false;
+      let holderPid = NaN;
+      try { holderPid = Number(readFileSync(MUTEX, 'utf8').trim()); } catch { /* unreadable */ }
+      if (Number.isInteger(holderPid) && holderPid > 0) stale = !pidAlive(holderPid);
+      else { try { stale = Date.now() - statSync(MUTEX).mtimeMs > 5000; } catch { stale = true; } }
+      if (stale) { try { unlinkSync(MUTEX); } catch {} continue; }
+      if (Date.now() >= deadline) break;
+      sleepSync(15);
     }
   }
+  try { return fn(); } finally { if (held) { try { unlinkSync(MUTEX); } catch {} } }
+}
+
+/**
+ * A live lock file, other than this key's own, whose cwd overlaps key.
+ * Dead holders are reclaimed on the spot, exactly like staleHolder.
+ */
+function overlappingDiskHolder(key) {
+  let names = [];
+  try { names = readdirSync(LOCK_DIR); } catch { return null; }
+  const mine = lockPath(key);
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const full = join(LOCK_DIR, name);
+    if (full === mine) continue;
+    let raw;
+    try { raw = readFileSync(full, 'utf8'); } catch { continue; }
+    let holder;
+    try { holder = JSON.parse(raw); } catch {
+      try { if (Date.now() - statSync(full).mtimeMs > 5000) rmSync(full, { force: true }); } catch {}
+      continue;
+    }
+    if (!holder || typeof holder.cwd !== 'string') continue;
+    if (!pidAlive(Number(holder.pid))) { try { rmSync(full, { force: true }); } catch {} continue; }
+    if (cwdOverlaps(key, holder.cwd)) return holder;
+  }
+  return null;
+}
+
+function acquireDiskLock(key, holder) {
+  mkdirSync(LOCK_DIR, { recursive: true });
+  return withDirMutex(() => {
+    // Cross-process overlap BEFORE taking our key: another MCP session may
+    // already hold a parent or child directory of this workspace.
+    const overlapping = overlappingDiskHolder(key);
+    if (overlapping) throw new CwdLockError({ ...overlapping, conflict: 'overlapping-workspace' });
+    for (;;) {
+      try {
+        const fd = openSync(lockPath(key), 'wx');
+        // Write the payload through the same exclusive descriptor: opening then
+        // closing empty lets a concurrent process mistake our half-created lock
+        // for a stale one and remove it.
+        writeFileSync(fd, JSON.stringify({ ...holder, pid: process.pid }));
+        closeSync(fd);
+        return;
+      } catch (err) {
+        if (err?.code !== 'EEXIST') return; // no disk lock available; memory remains
+        if (staleHolder(key)) continue;
+        const existing = readLockFile(key) ?? { cwd: key, jobId: null, backend: 'unknown', mode: 'unknown', startedAt: null };
+        throw new CwdLockError(existing);
+      }
+    }
+  });
 }
 
 /** Canonical absolute path of a workspace cwd (realpath when it exists). */
@@ -89,13 +162,41 @@ export function normalizeCwd(cwd) {
   try { return realpathSync.native(String(cwd)); } catch { return resolve(String(cwd)); }
 }
 
+/**
+ * True when two canonical cwds overlap on disk: equal, or one contains the
+ * other.
+ *
+ * Exact-path locking was not enough. Codex dispatches several DSH sessions
+ * into one project, and each session names a directory of that project
+ * (the repo root for one task, `src/` for another). Those are different
+ * strings, so the old key-only check let both run and they wrote the same
+ * files. The unit of protection is the file system tree, not the string.
+ *
+ * Separator-aware and case-folded on Windows: `D:/repo` and `D:\\repo\\src`
+ * must compare like they do for the OS.
+ */
+export function cwdOverlaps(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a === '' || b === '') return false;
+  const fold = (p) => {
+    const slashed = p.replace(/\\/g, '/').replace(/\/+$/, '');
+    return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
+  };
+  const x = fold(a);
+  const y = fold(b);
+  if (x === y) return true;
+  return x.startsWith(y + '/') || y.startsWith(x + '/');
+}
+
 /** Thrown by acquireCwdLock when another running job holds the cwd. */
 export class CwdLockError extends Error {
   constructor(holder) {
     const job = holder.jobId ?? '(starting)';
     super(
-      `workspace "${holder.cwd}" is already held by a running worker (job ${job}, backend ${holder.backend}, mode ${holder.mode}, started at ${holder.startedAt}). ` +
-      'Refusing this dispatch instead of queueing it: two workers writing the same repo concurrently corrupt files. ' +
+      `workspace "${holder.cwd}" is already held by a running worker (job ${job}, backend ${holder.backend}, mode ${holder.mode}, started at ${holder.startedAt}).` +
+      (holder.conflict === 'overlapping-workspace'
+        ? ' Your cwd overlaps that workspace (one contains the other), so both would write the same files.'
+        : '') +
+      ' Refusing this dispatch instead of queueing it: two workers writing the same repo concurrently corrupt files. ' +
       'Wait for that job to settle, cancel it, or pass allow_concurrent_cwd: true if this task is read-only.',
     );
     this.name = 'CwdLockError';
@@ -113,6 +214,11 @@ export function acquireCwdLock({ cwd, jobId, backend, mode, startedAt, allowConc
   const key = normalizeCwd(cwd);
   const existing = locks.get(key);
   if (existing) throw new CwdLockError(existing);
+  // Nested workspaces: a job in /repo and another in /repo/src are two writers
+  // of one tree. Checking only the exact key let both through (see cwdOverlaps).
+  for (const [heldKey, heldHolder] of locks) {
+    if (cwdOverlaps(key, heldKey)) throw new CwdLockError({ ...heldHolder, conflict: 'overlapping-workspace' });
+  }
   const holder = { jobId, backend, mode, startedAt, cwd: key, pid: process.pid };
   acquireDiskLock(key, holder);
   locks.set(key, holder);

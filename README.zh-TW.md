@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> • 目前外掛程式版本: <code data-adapter-version>0.2.11</code> • 測試版本 DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> • 目前外掛程式版本: <code data-adapter-version>0.2.12</code> • 測試版本 DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">

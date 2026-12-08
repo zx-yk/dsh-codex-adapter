@@ -570,18 +570,54 @@ export class WorkerRegistry {
     if (handle) { try { Promise.resolve(handle.dispose()).catch(() => {}); } catch {} }
   }
 
-  /** Send steering text to a running worker in the same session. */
-  async message(id, text) {
+  /**
+   * Send text to a running worker.
+   *
+   * Two delivery modes, both native DSH agent APIs:
+   *   - 'steer' (default): agent.steer() queues the text for the nearest STEP
+   *     boundary. The model sees it without losing the work it already did.
+   *   - 'interrupt': agent.cancel({kind:'user'}, {keepInbox:true}) aborts the
+   *     active turn now, then agent.steer() queues the text so the driver
+   *     picks it up on the next step. Use it when the worker is going the
+   *     wrong way and waiting for a step boundary wastes minutes.
+   *
+   * The old implementation only had steer, so a caller that needed to stop a
+   * wrong-direction run had no way to reach it: dsh_worker_cancel disposed the
+   * runtime outright, which killed the session and made dsh_worker_continue
+   * impossible. Interrupt keeps the session alive for a follow-up.
+   */
+  async message(id, text, { mode = 'steer' } = {}) {
     const job = this.jobs.get(id);
     if (!job) throw new Error(`no such job: ${id}`);
     if (job.status !== 'running') throw new Error(`worker is ${job.status}; use dsh_worker_continue for completed work`);
-    if (!job.handle?.agent?.steer) throw new Error('this worker does not support live messages');
+    const agent = job.handle?.agent;
+    if (!agent?.steer) throw new Error('this worker does not support live messages');
     const message = Object.freeze({ ...userMessage(String(text)), source: { kind: 'dsh-adapter-orchestrator' } });
-    await job.handle.agent.steer(message);
+    const delivery = mode === 'interrupt' ? 'interrupted' : 'steered';
+    if (mode === 'interrupt') {
+      // Abort the active turn but keep the inbox so the steer below survives.
+      // A host without cancel() still gets the steer path, which is strictly
+      // better than failing the call.
+      if (typeof agent.cancel === 'function') {
+        try { agent.cancel({ kind: 'user' }, { keepInbox: true }); } catch { /* older host: steer only */ }
+      }
+      // A cancel and a steer racing in the same tick can drop the steer, so
+      // wait for the driver to reach idle before queueing it. Bounded: an
+      // unresponsive runtime must not hang the tool.
+      try { await Promise.race([agent.whenIdle(), new Promise((r) => setTimeout(r, 10_000))]); } catch { /* ignore */ }
+      if (job.status !== 'running') {
+        // The cancel settled the job before the steer landed. Put the text on
+        // the record so the caller can continue the session with it.
+        job.interruptedText = String(text);
+        this.publish();
+        return { accepted: true, job_id: id, message_id: message.id, delivery: 'interrupted-settled', note: 'the turn ended before the message landed; continue the job to deliver it' };
+      }
+    }
+    agent.steer(message);
     job.messages = job.messages ?? { delivered: 0, pending: 0, refused: 0 };
     job.messages.delivered += 1;
     this.publish();
-    return { accepted: true, job_id: id, message_id: message.id, delivery: 'steered' };
+    return { accepted: true, job_id: id, message_id: message.id, delivery };
   }
 
   /** Continue a settled hub job in the same worker session. */
@@ -823,34 +859,76 @@ export class WorkerRegistry {
     return job;
   }
 
-  async cancel(id) {
+  /**
+   * Stop a running worker.
+   *
+   * Native-first: agent.cancel({kind:'user'}) aborts the active turn and lets
+   * the driver converge to idle, which keeps the SESSION alive — the user can
+   * then dsh_worker_continue it with a corrected instruction. The previous
+   * implementation called handle.dispose() directly, which tore the runtime
+   * down: the session was gone, the transcript was truncated mid-turn, and
+   * "stop, then tell it what to do instead" was impossible (the exact
+   * complaint this fixes).
+   *
+   * Disposal remains the bounded fallback for a host without agent.cancel or
+   * a driver that refuses to converge: after the grace window we stop waiting
+   * for politeness and release the runtime so the workspace lock cannot wedge.
+   */
+  async cancel(id, { keepSession = true } = {}) {
     const job = this.jobs.get(id);
     if (!job) return undefined;
     if (job.status !== 'running') { this.releaseIdle(job); return job; }
     if (job._idleTimer) { clearTimeout(job._idleTimer); job._idleTimer = undefined; }
-    if (job.status === 'running') {
-      job.status = 'cancelled';
-      job.stopReason = 'cancelled';
-      job.failureKind = 'cancelled';
-      job.error = 'cancelled by request';
-      job.endedAt = new Date().toISOString();
-      job.disposing = true;
-      this.publish();
-      const hadHandle = job.handle !== null && job.handle !== undefined;
-      let disposed = !hadHandle;
+    const agent = job.handle?.agent;
+    job.cancelRequested = true;
+    // Mark the outcome now so a caller polling immediately sees "stopped";
+    // the transcript and idle convergence continue in the background.
+    job.status = 'cancelled';
+    job.stopReason = 'cancelled';
+    job.failureKind = 'cancelled';
+    job.error = 'cancelled by request';
+    job.endedAt = new Date().toISOString();
+    this.publish();
+    for (const w of job.waiters.splice(0)) w();
+
+    if (keepSession && typeof agent?.cancel === 'function') {
+      try { agent.cancel({ kind: 'user' }); } catch { /* fall through to dispose */ }
+      // Give the driver a bounded window to reach quiescence. When it does,
+      // the handle stays warm and continueJob() can resume the same session.
+      let idle = false;
       try {
-        disposed = await Promise.race([
-          Promise.resolve(job.handle?.dispose()).then(() => true, () => false),
-          new Promise((resolve) => setTimeout(() => resolve(false), 5000)),
+        idle = await Promise.race([
+          Promise.resolve(agent.whenIdle()).then(() => true, () => false),
+          new Promise((resolve) => setTimeout(() => resolve(false), 10_000)),
         ]);
-      } catch {}
-      // A timed-out/rejected dispose is NOT proof the runtime stopped: keep
-      // disposing=true so hubViewTerminal() cannot release the cwd lock.
-      if (disposed) job.disposing = false;
-      if (disposed) job.handle = null;
-      this.publish();
-      for (const w of job.waiters.splice(0)) w();
+      } catch { idle = false; }
+      if (idle) {
+        // The run() finally already settled the record; keep the handle so a
+        // continue reuses the same agent (no cold resume needed).
+        try { await this.ctx.sessions.flush(agent.session); } catch { /* best effort */ }
+        this.scheduleIdleRelease(job);
+        this.publish();
+        return job;
+      }
+      // Not idle: the runtime is still writing. Fall through to disposal so a
+      // stuck driver cannot hold the workspace forever.
     }
+
+    job.disposing = true;
+    this.publish();
+    const hadHandle = job.handle !== null && job.handle !== undefined;
+    let disposed = !hadHandle;
+    try {
+      disposed = await Promise.race([
+        Promise.resolve(job.handle?.dispose()).then(() => true, () => false),
+        new Promise((resolve) => setTimeout(() => resolve(false), 5000)),
+      ]);
+    } catch {}
+    // A timed-out/rejected dispose is NOT proof the runtime stopped: keep
+    // disposing=true so hubViewTerminal() cannot release the cwd lock.
+    if (disposed) job.disposing = false;
+    if (disposed) job.handle = null;
+    this.publish();
     return job;
   }
 
@@ -1306,8 +1384,11 @@ export async function apply(ctx) {
             const body = await readBody(req);
             const text = typeof body?.message === 'string' ? body.message : '';
             if (!text.trim()) return sendJson(res, 400, { ok: false, error: 'message is required' });
+            // 'interrupt' aborts the active turn before delivering; anything
+            // else (including garbage) stays the safe default 'steer'.
+            const mode = body?.mode === 'interrupt' ? 'interrupt' : 'steer';
             try {
-              const result = await hub.message(parts[0], text);
+              const result = await hub.message(parts[0], text, { mode });
               return sendJson(res, 200, { ok: true, ...result });
             } catch (err) {
               return sendJson(res, err?.message?.startsWith('no such job') ? 404 : 409, { ok: false, error: err?.message ?? String(err) });

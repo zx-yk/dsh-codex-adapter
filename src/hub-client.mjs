@@ -101,8 +101,9 @@ export const hub = {
   },
   cancel: (id) => call(`/jobs/${safeId(id)}/cancel`, { method: 'POST' }).then((b) => b.job),
   log: (id) => call(`/jobs/${safeId(id)}/log`).then((b) => ({ job: b.job, log: b.log ?? [] })),
-  message: (id, message) => call(`/jobs/${safeId(id)}/message`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message }),
+  message: (id, message, mode) => call(`/jobs/${safeId(id)}/message`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ message, ...(mode === undefined ? {} : { mode }) }),
   }),
   continue: (id, text, timeoutSeconds) => call(`/jobs/${safeId(id)}/continue`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
