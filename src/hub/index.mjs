@@ -485,6 +485,23 @@ export class WorkerRegistry {
       if (job.status !== 'running') return;
       handle.agent.followup(userMessage(task));
       await handle.agent.whenIdle();
+      // An interrupt is a redirection, not a settlement: the active turn was
+      // aborted and a correction was queued. Wait for the corrected work
+      // instead of filing the abort as this job's final outcome.
+      //
+      // The counter, not a boolean, decides when to stop waiting. A boolean
+      // cleared in message()'s finally could be cleared before this loop ever
+      // observed it (message() runs concurrently with the awaits below), so the
+      // corrected turn was never awaited and the job was filed as done. Every
+      // interrupt increments the counter and every observation consumes one;
+      // the loop keeps waiting until no unobserved interrupt remains.
+      for (;;) {
+        if (job.status !== 'running') return;
+        const pendingInterrupts = (job.interruptSeq ?? 0) - (job.interruptSeen ?? 0);
+        if (pendingInterrupts <= 0) break;
+        job.interruptSeen = job.interruptSeq;
+        await handle.agent.whenIdle();
+      }
       if (job.status === 'running') {
         job.result = job.lastText ?? '';
         job.status = job.stopReason === 'completed' ? 'done' : 'failed';
@@ -603,18 +620,37 @@ export class WorkerRegistry {
     const message = Object.freeze({ ...userMessage(String(text)), source: { kind: 'dsh-adapter-orchestrator' } });
     const delivery = mode === 'interrupt' ? 'interrupted' : 'steered';
     if (mode === 'interrupt') {
-      // ORDER MATTERS: steer BEFORE cancel.
-      //
-      // The first version cancelled, then steered. cancel() marks the job
-      // 'cancelled' synchronously, so the "did the job settle?" check right
-      // after it was always true and the steer was never delivered — the
-      // interrupt looked accepted while the correction was silently dropped.
-      // Queueing the steer first, then cancelling with keepInbox, means the
-      // abort releases the turn and the driver picks the correction up on the
-      // next step.
-      agent.steer(message);
-      if (typeof agent.cancel === 'function') {
-        try { agent.cancel({ kind: 'user' }, { keepInbox: true }); } catch { /* older host: steer only */ }
+      // Cancel FIRST, steer AFTER — the order the host's Agent contract
+      // guarantees. Two documented rules decide it:
+      //   - cancel() "clear[s] queued and steering work" unless keepInbox, and
+      //     steer() warns that "cancellation ... may discard pending steering";
+      //   - waking input submitted AFTER an active cancellation "is queued for
+      //     the next turn and runs when the aborted activity converges to idle".
+      // The earlier steer-then-cancel version put the correction in the inbox
+      // inside the exact window the first rule lets the host clear, so an
+      // interrupt could report success while dropping the correction.
+      job.interruptSeq = (job.interruptSeq ?? 0) + 1;
+      try {
+        if (typeof agent.cancel === 'function') {
+          try { agent.cancel({ kind: 'user' }, { keepInbox: true }); } catch { /* older host: steer only */ }
+        }
+        // Converge before steering: a wake submitted mid-cancellation is queued,
+        // while steering an idle driver starts the corrected turn cleanly.
+        try { await Promise.race([agent.whenIdle(), new Promise((r) => setTimeout(r, 10_000))]); } catch { /* ignore */ }
+        if (job.status !== 'running') {
+          // A real stop (dsh_worker_cancel) landed first. Keep the text on the
+          // record so the caller can deliver it with dsh_worker_continue.
+          job.interruptedText = String(text);
+          this.publish();
+          return { accepted: true, job_id: id, message_id: message.id, delivery: 'interrupted-settled', note: 'the job settled before the correction landed; dsh_worker_continue delivers it' };
+        }
+        agent.steer(message);
+      } catch (err) {
+        // The steer failed after the turn was aborted: record the text so the
+        // caller can still deliver it, and do not claim the interrupt landed.
+        job.interruptedText = String(text);
+        this.publish();
+        throw err;
       }
       job.messages = job.messages ?? { delivered: 0, pending: 0, refused: 0 };
       job.messages.delivered += 1;
@@ -698,6 +734,23 @@ export class WorkerRegistry {
       if (job.status !== 'running') return;
       handle.agent.followup(userMessage(text));
       await handle.agent.whenIdle();
+      // An interrupt is a redirection, not a settlement: the active turn was
+      // aborted and a correction was queued. Wait for the corrected work
+      // instead of filing the abort as this job's final outcome.
+      //
+      // The counter, not a boolean, decides when to stop waiting. A boolean
+      // cleared in message()'s finally could be cleared before this loop ever
+      // observed it (message() runs concurrently with the awaits below), so the
+      // corrected turn was never awaited and the job was filed as done. Every
+      // interrupt increments the counter and every observation consumes one;
+      // the loop keeps waiting until no unobserved interrupt remains.
+      for (;;) {
+        if (job.status !== 'running') return;
+        const pendingInterrupts = (job.interruptSeq ?? 0) - (job.interruptSeen ?? 0);
+        if (pendingInterrupts <= 0) break;
+        job.interruptSeen = job.interruptSeq;
+        await handle.agent.whenIdle();
+      }
       if (job.status === 'running') {
         job.result = job.lastText ?? '';
         job.status = job.stopReason === 'completed' ? 'done' : 'failed';

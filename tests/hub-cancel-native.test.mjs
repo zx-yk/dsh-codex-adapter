@@ -67,7 +67,7 @@ test('idle_release_seconds: 0 still disposes on idle (explicit config wins)', as
   assert.equal(disposedCount(), 1, 'a zero idle window is a deliberate immediate release');
 });
 
-test('interrupt queues the correction BEFORE cancelling the turn', async () => {
+test('interrupt cancels first, then steers after convergence (host-documented order)', async () => {
   const r = registry();
   const calls = [];
   const { job } = runningJob('hub-2', calls);
@@ -76,14 +76,20 @@ test('interrupt queues the correction BEFORE cancelling the turn', async () => {
   assert.equal(out.delivery, 'interrupted');
   const cancelAt = calls.findIndex((c) => c[0] === 'cancel');
   const steerAt = calls.findIndex((c) => c[0] === 'steer');
+  const idleAt = calls.findIndex((c) => c[0] === 'whenIdle');
+  // The host contract decides the order:
+  //   - cancel() clears queued/steering work unless keepInbox, and steer()
+  //     warns that cancellation "may discard pending steering";
+  //   - input submitted AFTER an active cancellation is queued and runs when
+  //     the aborted activity converges to idle.
+  // So: cancel (keepInbox) -> converge -> steer. Steering before the cancel
+  // put the correction inside the window the host is allowed to clear.
   assert.ok(cancelAt !== -1, 'interrupt must cancel the active turn');
-  // ORDER IS THE BUG: cancel() marks the job 'cancelled' synchronously, so a
-  // steer issued after it is dropped and the correction silently vanishes.
-  // Steer first, then cancel with keepInbox so the inbox survives the abort.
-  assert.ok(steerAt !== -1 && steerAt < cancelAt, 'the steer must be queued BEFORE the cancel');
+  assert.equal(calls[cancelAt][2], true, 'cancel must pass keepInbox so queued work survives');
+  assert.ok(idleAt > cancelAt, 'the driver must converge before the correction is queued');
+  assert.ok(steerAt > cancelAt, 'the steer is issued AFTER the cancel');
+  assert.ok(steerAt > idleAt, 'the steer is issued AFTER convergence');
   assert.match(calls[steerAt][1], /do X instead/);
-  const cancelCall = calls[cancelAt];
-  assert.equal(cancelCall[2], true, 'cancel must pass keepInbox so the queued steer survives');
 });
 
 test('default message mode steers without cancelling', async () => {
