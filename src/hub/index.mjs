@@ -252,7 +252,7 @@ export class WorkerRegistry {
       if (allowed.includes(wanted)) return wanted;
       // Fall back to the CLOSEST supported effort, not to the most expensive
       // one: effort:'off' must never silently become 'high'.
-      const order = ['off', 'minimal', 'low', 'medium', 'high', 'max'];
+      const order = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
       const target = order.indexOf(wanted);
       if (target < 0) return allowed[0];
       return [...allowed].sort((a, b) => {
@@ -343,12 +343,12 @@ export class WorkerRegistry {
     return { binding: bound, effort };
   }
 
-  async spawn({ task, tier = 'flash', effort = 'max', cwd, source = 'api', provider, model, preset, timeout_seconds, lease_seconds, allow_concurrent_cwd: allowConcurrentCwd = false }) {
+  async spawn({ task, tier = 'flash', effort = 'high', cwd, source = 'api', provider, model, preset, timeout_seconds, lease_seconds, allow_concurrent_cwd: allowConcurrentCwd = false }) {
     if (typeof task !== 'string' || task.trim() === '') {
       throw new Error('task must be a non-empty string');
     }
     if (!TIERS.includes(tier)) throw new Error(`unknown tier "${tier}"`);
-    if (!['off', 'high', 'max'].includes(effort)) throw new Error(`unknown effort "${effort}"`);
+    if (!['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) throw new Error(`unknown effort "${effort}"`);
     // Accept POSIX, Windows drive (D:\x, C:/x) and UNC (\\srv\share) roots.
     if (!isAbsoluteCwd(cwd)) throw new Error('cwd must be an absolute path');
     if (timeout_seconds !== undefined) {
@@ -380,6 +380,15 @@ export class WorkerRegistry {
     }
     const resolvedProvider = typeof provider === 'string' && provider.trim() !== '' ? provider.trim() : bound.provider;
     const resolvedModel = typeof model === 'string' && model.trim() !== '' ? model.trim() : bound.model;
+    if (pinned) {
+      const llm = this.ctx?.get?.('llm') ?? this.ctx?.llm;
+      if (llm && typeof llm.resolveModelInfo === 'function') {
+        const known = await this.effortForModel(llm, { provider: resolvedProvider, model: resolvedModel }, dispatchEffort);
+        if (known && !known.skip) {
+          dispatchEffort = known.supported.length === 0 ? undefined : known.effort;
+        }
+      }
+    }
     // One canonical form for the job, the advisory lock and the workspace
     // lookup: D:/x and D:\x must map to the same workspace on Windows.
     const cwdPath = canonicalCwd(cwd);
@@ -1072,30 +1081,51 @@ function hasBrowserMarkers(req) {
 let hubToken = '';
 export function setHubToken(token) { hubToken = String(token ?? ''); }
 
-export function requestRejectionFor(ctx, req) {
+export function hubRouteAuth(req) {
+  if (isLoopbackRequest(req) && !hasBrowserMarkers(req)) {
+    if (!hubToken || String(req?.headers?.['x-dsh-adapter-token'] ?? '') === hubToken) {
+      return 'anonymous';
+    }
+  }
+  return 'required';
+}
+
+export function requestRejectionFor(ctx, req, peer) {
+  // DSH 0.3+ webserver runs `authorize(request, route.auth)` before calling
+  // the handler and supplies an authenticated `peer` when `required` succeeded.
+  if (peer !== undefined && peer !== null) return undefined;
   let connection;
   try {
     connection = ctx?.get?.('connection') ?? ctx?.connection;
   } catch {
     connection = undefined;
   }
-  if (connection === undefined || typeof connection?.requestRejection !== 'function') {
-    // Older DSH without the connection service: keep the previous loopback gate.
-    return isLoopbackRequest(req) ? undefined : 403;
+  if (typeof connection?.requestRejection === 'function') {
+    let rejection;
+    try {
+      rejection = connection.requestRejection(req);
+    } catch {
+      rejection = 403;
+    }
+    if (rejection === undefined) return undefined;
+    if (rejection === 401 && isLoopbackRequest(req) && !hasBrowserMarkers(req)) {
+      // With a token configured (normal runtime), require the MCP child to
+      // prove it read our 0600 token. Empty token keeps old/test callers usable.
+      if (!hubToken || String(req?.headers?.['x-dsh-adapter-token'] ?? '') === hubToken) return undefined;
+    }
+    return rejection;
   }
-  let rejection;
-  try {
-    rejection = connection.requestRejection(req);
-  } catch {
-    rejection = 403;
+  if (typeof connection?.admit === 'function') {
+    // DSH 0.3+: authenticated browser requests already returned above via `peer`.
+    // Remaining requests reaching the handler under `hubRouteAuth` must be
+    // loopback non-browser MCP calls carrying the shared hub token.
+    if (!isLoopbackRequest(req)) return 403;
+    if (hasBrowserMarkers(req)) return 401;
+    if (hubToken && String(req?.headers?.['x-dsh-adapter-token'] ?? '') !== hubToken) return 401;
+    return undefined;
   }
-  if (rejection === undefined) return undefined;
-  if (rejection === 401 && isLoopbackRequest(req) && !hasBrowserMarkers(req)) {
-    // With a token configured (normal runtime), require the MCP child to
-    // prove it read our 0600 token. Empty token keeps old/test callers usable.
-    if (!hubToken || String(req?.headers?.['x-dsh-adapter-token'] ?? '') === hubToken) return undefined;
-  }
-  return rejection;
+  // Older DSH without the connection service: keep the previous loopback gate.
+  return isLoopbackRequest(req) ? undefined : 403;
 }
 function sendJson(res, status, value, headers = {}) {
   const body = JSON.stringify(value);
@@ -1274,9 +1304,10 @@ export async function apply(ctx) {
     syncHubUrl();
 
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'exact', path: `${ROUTE_BASE}/worker-probe`,
-      handler: async (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: async (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' }, { allow: 'POST' });
         if (!(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) return sendJson(res, 415, { ok: false, error: 'application/json required' });
@@ -1290,9 +1321,10 @@ export async function apply(ctx) {
     }));
 
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'exact', path: `${ROUTE_BASE}/ping`,
-      handler: (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         return sendJson(res, 200, { ok: true, service: 'dsh-adapter-hub' });
       },
@@ -1303,9 +1335,10 @@ export async function apply(ctx) {
     // alive" badge and a kill button; same process.kill(pid, 0) probe the
     // status shard uses for writer liveness (status-shard.mjs writerProcessAlive).
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'exact', path: `${ROUTE_BASE}/proc-alive`,
-      handler: async (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: async (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'GET only' }, { allow: 'GET' });
         try {
@@ -1326,9 +1359,10 @@ export async function apply(ctx) {
     // pgid is given) and SIGKILL after a ~3s grace. Refusals are readable,
     // in the origin-guard style.
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'exact', path: `${ROUTE_BASE}/proc-kill`,
-      handler: async (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: async (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' }, { allow: 'POST' });
         try {
@@ -1365,9 +1399,10 @@ export async function apply(ctx) {
     }));
 
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'prefix', path: `${ROUTE_BASE}/jobs`,
-      handler: async (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: async (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         try {
           const url = new URL(req.url, 'http://localhost');
@@ -1489,9 +1524,10 @@ export async function apply(ctx) {
     }));
 
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'exact', path: `${ROUTE_BASE}/config`,
-      handler: async (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: async (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         try {
           const { readGlobalConfig, writeGlobalConfig } = await import(`../install/install.mjs?t=${Date.now()}`);
@@ -1512,9 +1548,10 @@ export async function apply(ctx) {
     }));
 
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'exact', path: `${ROUTE_BASE}/presets`,
-      handler: async (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: async (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         try {
           const presets = ctx.get('agentPresets');
@@ -1536,9 +1573,10 @@ export async function apply(ctx) {
     // point of issue #10: a local model is configured once in DSH, and the
     // worker config names it instead of redefining it.
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'exact', path: `${ROUTE_BASE}/providers`,
-      handler: async (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: async (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         try {
           const { readGlobalConfig } = await import('../install/install.mjs');
@@ -1571,9 +1609,10 @@ export async function apply(ctx) {
     }));
 
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'exact', path: `${ROUTE_BASE}/update-status`,
-      handler: async (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: async (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         try {
           const { fetchUpdateStatus, installedVersion } = await import('../update-center.mjs');
@@ -1589,9 +1628,10 @@ export async function apply(ctx) {
     }));
 
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'exact', path: `${ROUTE_BASE}/model-caps`,
-      handler: async (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: async (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         try {
           const cfg = readGlobalConfig();
@@ -1617,9 +1657,10 @@ export async function apply(ctx) {
     }));
 
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'exact', path: `${ROUTE_BASE}/vision-models`,
-      handler: async (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: async (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         try {
           const url = new URL(req.url, 'http://localhost');
@@ -1637,9 +1678,10 @@ export async function apply(ctx) {
     }));
 
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'exact', path: `${ROUTE_BASE}/provider-test`,
-      handler: async (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: async (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' });
         try {
@@ -1656,9 +1698,10 @@ export async function apply(ctx) {
     }));
 
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'exact', path: `${ROUTE_BASE}/install/status`,
-      handler: async (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: async (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         try {
           const { installStatus } = await import(`../install/install.mjs?t=${Date.now()}`);
@@ -1670,9 +1713,10 @@ export async function apply(ctx) {
     }));
 
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'exact', path: `${ROUTE_BASE}/install`,
-      handler: async (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: async (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' }, { allow: 'POST' });
         try {
@@ -1708,9 +1752,10 @@ export async function apply(ctx) {
 
 
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'exact', path: `${ROUTE_BASE}/history`,
-      handler: async (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: async (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'GET only' });
         try {
@@ -1732,9 +1777,10 @@ export async function apply(ctx) {
 
 
     disposers.push(webServer.register({
+      auth: hubRouteAuth,
       kind: 'exact', path: `${ROUTE_BASE}/doctor`,
-      handler: async (req, res) => {
-        const rejection = requestRejectionFor(ctx, req);
+      handler: async (req, res, peer) => {
+        const rejection = requestRejectionFor(ctx, req, peer);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         try {
           const cfg = hub.getConfig();

@@ -80,3 +80,19 @@ test('a status shard with an unparseable timestamp is never fresh', () => {
   assert.equal(shardFresh('not-a-date'), false);
   assert.equal(shardFresh(new Date().toISOString()), true);
 });
+
+test('effortForModel clamps unsupported effort to closest supported level (including xhigh)', async () => {
+  const registry = Object.create(WorkerRegistry.prototype);
+  registry.upstreamCaps = async () => undefined;
+  const llm = {
+    resolveModelInfo: async (_p, m) => (
+      m === 'deepseek-v4-pro'
+        ? { reasoning: { defaultEffort: 'high', efforts: [{ id: 'high' }, { id: 'xhigh' }] } }
+        : { reasoning: { defaultEffort: 'high', efforts: [{ id: 'high' }] } }
+    ),
+  };
+  const proClamped = await registry.effortForModel(llm, { provider: 'custom-provider', model: 'deepseek-v4-pro' }, 'max');
+  assert.equal(proClamped.effort, 'xhigh');
+  const singleClamped = await registry.effortForModel(llm, { provider: 'custom-provider', model: 'single-effort-model' }, 'max');
+  assert.equal(singleClamped.effort, 'high');
+});

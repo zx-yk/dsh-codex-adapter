@@ -23,7 +23,10 @@ test('semver prerelease numbers sort numerically', () => {
 
 test('compat matrix labels older supported and newer untested correctly', () => {
   assert.equal(hostCompatibility('0.2.2-rc.1').status, 'supported');
-  assert.equal(hostCompatibility('0.2.2-rc.10').status, 'untested');
+  assert.equal(hostCompatibility('0.3.0-rc.2').status, 'supported');
+  assert.equal(hostCompatibility('0.3.5').status, 'supported');
+  assert.equal(hostCompatibility('0.4.0-rc.1').status, 'untested');
+  assert.equal(hostCompatibility('0.4.0').status, 'untested');
 });
 
 test('NDJSON reader preserves multibyte UTF-8 split across chunks', () => {

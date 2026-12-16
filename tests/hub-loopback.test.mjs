@@ -4,7 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hostHeaderName, isLoopbackRequest, requestRejectionFor } from '../src/hub/index.mjs';
+import { hostHeaderName, hubRouteAuth, isLoopbackRequest, requestRejectionFor, setHubToken } from '../src/hub/index.mjs';
 
 const req = (remoteAddress, host, headers = {}) => ({
   socket: { remoteAddress },
@@ -68,14 +68,47 @@ test('a throwing connection service fails closed', () => {
   assert.equal(requestRejectionFor(ctx, req('127.0.0.1', '127.0.0.1:3080')), 403);
 });
 
-test('every registered hub route applies the connection gate', async () => {
+test('every registered hub route applies the connection gate and DSH 0.3 hubRouteAuth policy', async () => {
   const { readFileSync } = await import('node:fs');
   const source = readFileSync(new URL('../src/hub/index.mjs', import.meta.url), 'utf8');
   const routes = (source.match(/webServer\.register\(\{/g) ?? []).length;
   // One definition plus one call per route.
-  const gates = (source.match(/requestRejectionFor\(ctx, req\)/g) ?? []).length;
+  const gates = (source.match(/requestRejectionFor\(ctx, req/g) ?? []).length;
+  const authPolicies = (source.match(/auth:\s*hubRouteAuth/g) ?? []).length;
   assert.ok(routes > 0, 'expected the hub to register routes');
   assert.equal(gates, routes + 1, `${routes} routes must each call requestRejectionFor`);
+  assert.equal(authPolicies, routes, `${routes} routes must each declare auth: hubRouteAuth for DSH 0.3+`);
+});
+
+test('DSH 0.3 hubRouteAuth + peer gate separates browser auth from loopback MCP token auth', () => {
+  const conn03 = ctxWith({ admit: () => ({ rejection: 401 }) });
+  setHubToken('secret-token-123');
+  try {
+    // Browser requests require DSH webserver auth; once DSH supplies `peer`, gate passes.
+    const browserReq = req('127.0.0.1', '127.0.0.1:3080', { cookie: 'dsh-desktop-session=ok' });
+    assert.equal(hubRouteAuth(browserReq), 'required');
+    assert.equal(requestRejectionFor(conn03, browserReq, { id: 'desktop-peer' }), undefined);
+    assert.equal(requestRejectionFor(conn03, browserReq, undefined), 401);
+
+    const evilOriginReq = req('127.0.0.1', '127.0.0.1:3080', { origin: 'https://evil.example', 'x-dsh-adapter-token': 'secret-token-123' });
+    assert.equal(hubRouteAuth(evilOriginReq), 'required');
+    assert.equal(requestRejectionFor(conn03, evilOriginReq, undefined), 401);
+
+    // Loopback MCP without token or wrong token requires auth (401); valid token gets anonymous + passes.
+    const noTokenMcp = req('127.0.0.1', '127.0.0.1:3080');
+    assert.equal(hubRouteAuth(noTokenMcp), 'required');
+    assert.equal(requestRejectionFor(conn03, noTokenMcp, undefined), 401);
+
+    const wrongTokenMcp = req('127.0.0.1', '127.0.0.1:3080', { 'x-dsh-adapter-token': 'wrong' });
+    assert.equal(hubRouteAuth(wrongTokenMcp), 'required');
+    assert.equal(requestRejectionFor(conn03, wrongTokenMcp, undefined), 401);
+
+    const validMcp = req('127.0.0.1', '127.0.0.1:3080', { 'x-dsh-adapter-token': 'secret-token-123' });
+    assert.equal(hubRouteAuth(validMcp), 'anonymous');
+    assert.equal(requestRejectionFor(conn03, validMcp, undefined), undefined);
+  } finally {
+    setHubToken('');
+  }
 });
 
 test('a real loopback fetch passes; an Origin-bearing request stays rejected', async () => {

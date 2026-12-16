@@ -6,8 +6,11 @@
 
 import { compareSemver } from './semver.mjs';
 
-export const TESTED_HOST = '0.2.2-rc.5';
+export const TESTED_HOST = '0.3.0-rc.2';
 export const MIN_HOST = '0.2.2-rc.1';
+// Exclusive upper bound: every 0.3.x release is below 0.4.0-0, while
+// 0.4.0-rc.1 and 0.4.0 are at or above it and therefore untested.
+export const MAX_SUPPORTED_HOST = '0.4.0-0';
 
 export function compareHost(a, b) {
   return compareSemver(a, b);
@@ -19,16 +22,16 @@ export function compareHost(a, b) {
  */
 export function hostCompatibility(version) {
   const cmpMin = compareHost(version, MIN_HOST);
-  const cmpTested = compareHost(version, TESTED_HOST);
-  const status = version == null ? 'unknown'
-    : cmpMin === null ? 'unknown'
-      : cmpMin < 0 ? 'legacy'
-        : cmpTested === 0 ? 'supported'
-          : cmpTested > 0 ? 'untested' : 'supported';
+  const cmpMax = compareHost(version, MAX_SUPPORTED_HOST);
+  const status = version == null || cmpMin === null ? 'unknown'
+    : cmpMin < 0 ? 'legacy'
+      : cmpMax >= 0 ? 'untested'
+        : 'supported';
   return {
     version: version ?? null,
     tested: TESTED_HOST,
     minimum: MIN_HOST,
+    max_exclusive: '0.4.0',
     status,
     continue_supported: status === 'supported' || status === 'untested',
     message_supported: status === 'supported' || status === 'untested',
@@ -37,17 +40,19 @@ export function hostCompatibility(version) {
       : status === 'unknown'
         ? 'Host version could not be read; compatibility is unknown and tools fail closed where the API is absent.'
         : status === 'untested'
-          ? 'Host is newer than the tested build; ordinary dispatch is expected to work, but verify continue/message on this host.'
-          : 'Host is within the supported range but older than the tested build; verify continue/message on this host.',
+          ? 'Host is >= 0.4.0 (newer than the supported 0.2.2–0.3.x range); ordinary dispatch is expected to work, but verify continue/message on this host.'
+          : 'Host is within the supported 0.2.2–0.3.x (<0.4.0) range.',
   };
 }
 
 export function hostVersionFromContext(ctx) {
+  const read = (fn) => { try { return fn(); } catch { return undefined; } };
   const candidates = [
-    ctx?.version,
-    ctx?.app?.version,
-    ctx?.get?.('app')?.version,
-    ctx?.get?.('host')?.version,
+    read(() => ctx?.get?.('app')?.version),
+    read(() => ctx?.get?.('host')?.version),
+    read(() => ctx?.get?.('runtime')?.version),
+    read(() => ctx?.version),
+    read(() => ctx?.app?.version),
     process.env.DSH_VERSION,
   ];
   return candidates.find((v) => typeof v === 'string' && v.trim() !== '')?.trim() ?? null;
