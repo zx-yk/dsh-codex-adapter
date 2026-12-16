@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clipTask, WorkerRegistry } from '../src/hub/index.mjs';
+import { clipTask, WorkerRegistry, applyHubTierPolicy } from '../src/hub/index.mjs';
 import { jobView, pruneSettledJobs } from '../src/jobs.mjs';
 import { applyGlobalConfigPatch, GLOBAL_CONFIG_DEFAULTS } from '../src/install/install.mjs';
 import { shardFresh } from '../src/status-shard.mjs';
@@ -79,4 +79,64 @@ test('a status shard with an unparseable timestamp is never fresh', () => {
   assert.equal(shardFresh(undefined), false);
   assert.equal(shardFresh('not-a-date'), false);
   assert.equal(shardFresh(new Date().toISOString()), true);
+});
+
+test('applyHubTierPolicy clamps pro to flash and drops the caller route and preset', () => {
+  const clamped = applyHubTierPolicy({
+    tier: 'pro',
+    provider: 'deepseek-official',
+    model: 'deepseek-pro',
+    preset: 'pro-preset',
+    tierPolicy: 'flash-only',
+  });
+  assert.equal(clamped.tier, 'flash');
+  assert.equal(clamped.provider, undefined);
+  assert.equal(clamped.model, undefined);
+  assert.equal(clamped.preset, undefined);
+  assert.equal(clamped.clampedByPolicy, true);
+});
+
+test('applyHubTierPolicy keeps the requested tier and route under auto policy', () => {
+  const kept = applyHubTierPolicy({
+    tier: 'pro',
+    provider: 'deepseek-official',
+    model: 'deepseek-pro',
+    preset: 'pro-preset',
+    tierPolicy: 'auto',
+  });
+  assert.equal(kept.tier, 'pro');
+  assert.equal(kept.provider, 'deepseek-official');
+  assert.equal(kept.model, 'deepseek-pro');
+  assert.equal(kept.preset, 'pro-preset');
+  assert.equal(kept.clampedByPolicy, false);
+});
+
+test('WorkerRegistry.spawn clamps a pro request to the configured flash route under flash-only', async () => {
+  const registry = new WorkerRegistry({ get: () => undefined }, { publish() {} });
+  // Keep this unit test side-effect free: no history writes or watchdog timer.
+  registry.publish = () => {};
+  registry.scheduleIdleRelease = () => {};
+  registry.startWatchdog = () => {};
+  registry.getConfig = () => ({
+    tier_policy: 'flash-only',
+    flash_provider: 'deepseek-official',
+    flash_model: 'deepseek-flash',
+    preset_flash: 'default',
+    preset_pro: 'default',
+  });
+  const job = await registry.spawn({
+    task: 'tier clamp test',
+    tier: 'pro',
+    effort: 'high',
+    cwd: process.cwd(),
+    provider: 'caller-pro-provider',
+    model: 'caller-pro-model',
+    preset: 'caller-pro-preset',
+    allowConcurrentCwd: true,
+  });
+  assert.equal(job.tier, 'flash');
+  assert.equal(job.provider, 'deepseek-official');
+  assert.equal(job.model, 'deepseek-flash');
+  // Let the deliberately unstubbed run() settle as a failed job.
+  await job.promise.catch(() => {});
 });

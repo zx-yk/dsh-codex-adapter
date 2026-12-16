@@ -61,6 +61,10 @@ const sessionConfig = {
   // WPC9: max worker→worker nesting depth before a dispatch is refused.
   origin_depth_limit: DEFAULT_ORIGIN_DEPTH_LIMIT,
 };
+// Keys explicitly set through dsh_worker_config this session. A policy the
+// user did NOT override here is refreshed from global config on every
+// dispatch, so changing tier_policy in DSH Settings applies immediately.
+const sessionOverrides = new Set();
 
 /**
  * The {provider, model} this session pins for `tier`, or {} when the user has
@@ -84,6 +88,9 @@ function presetForTier(tier) {
 
 /** Tool-layer tier enforcement: the policy overrides whatever was requested. */
 function applyTierPolicy(tier) {
+  if (!sessionOverrides.has('tier_policy')) {
+    sessionConfig.tier_policy = readGlobalConfig().tier_policy;
+  }
   if (sessionConfig.tier_policy === 'flash-only') return 'flash';
   if (sessionConfig.tier_policy === 'pro-only') return 'pro';
   return tier ?? sessionConfig.default_tier;
@@ -407,8 +414,14 @@ server.registerTool('dsh_worker_config', {
   if (reset) {
     const defaults = Object.fromEntries(SESSION_KEYS.map((key) => [key, globalDefaults[key]]));
     Object.assign(sessionConfig, defaults, { enabled: true, origin_depth_limit: DEFAULT_ORIGIN_DEPTH_LIMIT });
+    sessionOverrides.clear();
   }
-  for (const [k, v] of Object.entries(patch)) if (v !== undefined) sessionConfig[k] = v;
+  for (const [k, v] of Object.entries(patch)) {
+    if (v !== undefined) {
+      sessionConfig[k] = v;
+      sessionOverrides.add(k);
+    }
+  }
   const reachable = await hubAvailable();
   // Only the hub can enumerate the host's LLM routes (this process has no
   // ctx.llm), so in standalone mode the list is honestly absent rather than

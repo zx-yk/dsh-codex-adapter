@@ -148,6 +148,25 @@ export function clipTask(task, cap = 300) {
   return text.length > cap ? text.slice(0, cap) + '…' : text;
 }
 
+/**
+ * Hub-side tier policy clamp. Runs again at spawn time so a policy changed in
+ * DSH Settings also applies to an already-running MCP session: when the
+ * requested tier is overridden, the caller's provider/model/preset belonged
+ * to the other tier and are dropped so the clamped tier uses its own route.
+ */
+export function applyHubTierPolicy({ tier, provider, model, preset, tierPolicy }) {
+  const requestedTier = tier;
+  if (tierPolicy === 'flash-only') tier = 'flash';
+  else if (tierPolicy === 'pro-only') tier = 'pro';
+  const clampedByPolicy = tier !== requestedTier;
+  if (clampedByPolicy) {
+    provider = undefined;
+    model = undefined;
+    preset = undefined;
+  }
+  return { tier, provider, model, preset, clampedByPolicy };
+}
+
 export class WorkerRegistry {
   constructor(ctx, shard = createShardWriter('hub')) {
     this.ctx = ctx;
@@ -362,6 +381,12 @@ export class WorkerRegistry {
     // session-level overrides, exactly as it does for presets); otherwise the
     // hub's own stored config decides, and failing that the tier default.
     const tierConfig = this.getConfig?.() ?? {};
+    // Enforce the hub's live tier policy: even an MCP session that still asks
+    // for the other tier is clamped here, dropping the caller's route/preset
+    // so the clamped tier uses its own configured provider/model/preset.
+    ({ tier, provider, model, preset } = applyHubTierPolicy({
+      tier, provider, model, preset, tierPolicy: tierConfig.tier_policy,
+    }));
     const explicitArgs = [provider, model].some((v) => typeof v === 'string' && v.trim() !== '');
     const configPinned = [tierConfig[`${tier}_provider`], tierConfig[`${tier}_model`]]
       .some((v) => typeof v === 'string' && v.trim() !== '') && tierConfig[`${tier}_auto`] !== true;
