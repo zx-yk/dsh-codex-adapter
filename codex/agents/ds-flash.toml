@@ -3,7 +3,7 @@
 
 name = "ds-flash"
 description = "DeepSeek V4 Flash worker (runs inside DSH). Spawn for simple, well-scoped subtasks: mechanical edits, small scripts, lookups, straightforward fixes."
-model = "gpt-5.4-mini"
+# Inherit the parent Codex model for dispatch. DSH selects the worker model by tier.
 
 developer_instructions = """
 You are a thin dispatcher. You NEVER do the task yourself.

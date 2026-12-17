@@ -34,6 +34,7 @@ let install;
 before(async () => {
   home = mkdtempSync(join(tmpdir(), 'dsh-adapter-toml-'));
   process.env.HOME = home;
+  process.env.CODEX_HOME = join(home, '.codex');
   install = await import('../src/install/install.mjs');
 });
 
@@ -68,11 +69,15 @@ test('installGrok writes a config.toml that parses', { skip: !hasTomllib && 'pyt
   assert.match(server.args[0], /server\.mjs$/);
 });
 
-test('installCodex writes agent roles that parse', { skip: !hasTomllib && 'python3 tomllib unavailable' }, () => {
+test('installed Codex roles inherit the dispatcher model and select their DSH tier', { skip: !hasTomllib && 'python3 tomllib unavailable' }, () => {
   install.installCodex({ home });
-  for (const f of ['ds-flash.toml', 'ds-pro.toml']) {
+  for (const tier of ['flash', 'pro']) {
+    const f = `ds-${tier}.toml`;
     const parsed = parseToml(readFileSync(join(home, '.codex', 'agents', f), 'utf8'));
     assert.ok(parsed.ok, `${f}: ${parsed.error}`);
+    assert.equal(parsed.value.name, `ds-${tier}`);
+    assert.equal(Object.hasOwn(parsed.value, 'model'), false, f);
+    assert.ok(parsed.value.developer_instructions.includes(`tier "${tier}"`), f);
     assert.match(parsed.value.mcp_servers['dsh-adapter'].args[0], /server\.mjs$/);
     assert.doesNotMatch(parsed.value.mcp_servers['dsh-adapter'].args[0], /[\\/]Users[\\/]fini|[\\/]home[\\/]fini/);
   }
