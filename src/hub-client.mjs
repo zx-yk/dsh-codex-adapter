@@ -117,6 +117,14 @@ export const hub = {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ text, ...(timeoutSeconds === undefined ? {} : { timeout_seconds: timeoutSeconds }) }),
   }).then((b) => b.job),
+  // Pending inbox of a running worker, and withdraw/edit of a still-pending message.
+  inbox: (id) => call(`/jobs/${safeId(id)}/inbox`),
+  withdraw: (id, messageId) => call(`/jobs/${safeId(id)}/inbox/${encodeURIComponent(String(messageId))}/withdraw`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}),
+  }),
+  editInbox: (id, messageId, text) => call(`/jobs/${safeId(id)}/inbox/${encodeURIComponent(String(messageId))}/edit`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }),
+  }),
   // Incremental live events: tool calls, results and assistant text. Served by
   // a short server-side long-poll so a caller can follow a job cheaply.
   events: (id, after = 0, waitSeconds = 0) => call(

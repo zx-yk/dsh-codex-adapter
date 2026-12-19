@@ -844,6 +844,63 @@ export class WorkerRegistry {
     return { accepted: true, job_id: id, message_id: message.id, delivery };
   }
 
+  /**
+   * Inspect a running worker's pending inbox: messages queued for the next
+   * step (steer) or next turn (queue). These are the messages the model has
+   * not seen yet, so a caller can review, edit or withdraw them.
+   */
+  inbox(id) {
+    const job = this.jobs.get(id);
+    if (!job) throw new Error(`no such job: ${id}`);
+    const agent = job.handle?.agent;
+    const inbox = agent?.inbox;
+    const view = (list) => (Array.isArray(list) ? list : []).map((m) => ({
+      id: m?.id ?? null,
+      text: (Array.isArray(m?.content) ? m.content : []).filter((c) => c?.type === 'text').map((c) => c.text).join(''),
+      status: (job.messageLog ?? []).find((x) => x.id === m?.id)?.status ?? null,
+    }));
+    return {
+      job_id: id,
+      status: job.status,
+      available: !!inbox,
+      next_step: inbox ? view(inbox.nextStep) : [],
+      next_turn: inbox ? view(inbox.nextTurn) : [],
+      message_log: (job.messageLog ?? []).slice(-20),
+    };
+  }
+
+  /**
+   * Withdraw one pending message from a running worker's inbox by id. Only
+   * messages not yet claimed by a step can be removed; a claimed or delivered
+   * message is reported as not pending.
+   */
+  withdraw(id, messageId) {
+    const job = this.jobs.get(id);
+    if (!job) throw new Error(`no such job: ${id}`);
+    const inbox = job.handle?.agent?.inbox;
+    if (!inbox || typeof inbox.remove !== 'function') throw new Error('this host has no inbox.remove; withdraw is unavailable');
+    const removed = inbox.remove(messageId);
+    if (removed) {
+      this.noteMessage(job, { id: messageId }, 'withdrawn');
+      this.publish();
+    }
+    return { job_id: id, message_id: messageId, removed: !!removed };
+  }
+
+  /** Replace the text of one pending inbox message in place. */
+  editInbox(id, messageId, text) {
+    const job = this.jobs.get(id);
+    if (!job) throw new Error(`no such job: ${id}`);
+    const inbox = job.handle?.agent?.inbox;
+    if (!inbox || typeof inbox.replace !== 'function') throw new Error('this host has no inbox.replace; edit is unavailable');
+    const pending = [...(inbox.nextStep ?? []), ...(inbox.nextTurn ?? [])].find((m) => m?.id === messageId);
+    if (!pending) return { job_id: id, message_id: messageId, replaced: false, note: 'message is not pending (already claimed or delivered)' };
+    const next = Object.freeze({ ...pending, content: [{ type: 'text', text: String(text) }] });
+    const replaced = inbox.replace(messageId, next);
+    if (replaced) this.publish();
+    return { job_id: id, message_id: messageId, replaced: !!replaced };
+  }
+
   /** Continue a settled hub job in the same worker session. */
   async continueJob(id, text, { timeout_seconds } = {}) {
     const previous = this.jobs.get(id);
@@ -1664,6 +1721,25 @@ export async function apply(ctx) {
             } catch (err) {
               return sendJson(res, err?.message?.startsWith('no such job') ? 404 : 409, { ok: false, error: err?.message ?? String(err) });
             }
+          }
+          if (req.method === 'GET' && parts.length === 2 && parts[1] === 'inbox') {
+            try { return sendJson(res, 200, { ok: true, ...hub.inbox(parts[0]) }); }
+            catch (err) { return sendJson(res, err?.message?.startsWith('no such job') ? 404 : 409, { ok: false, error: err?.message ?? String(err) }); }
+          }
+          // /jobs/{id}/inbox/{messageId}/withdraw|edit — the message id is a
+          // path segment because it may contain characters that do not fit a
+          // body lookup on older clients; decode it explicitly.
+          if (req.method === 'POST' && parts.length === 4 && parts[1] === 'inbox' && (parts[3] === 'withdraw' || parts[3] === 'edit')) {
+            let messageId = '';
+            try { messageId = decodeURIComponent(parts[2]); } catch { messageId = parts[2]; }
+            const body = await readBody(req);
+            if (!messageId) return sendJson(res, 400, { ok: false, error: 'message_id is required' });
+            try {
+              if (parts[3] === 'withdraw') return sendJson(res, 200, { ok: true, ...hub.withdraw(parts[0], messageId) });
+              const text = typeof body?.text === 'string' ? body.text : '';
+              if (!text.trim()) return sendJson(res, 400, { ok: false, error: 'text is required' });
+              return sendJson(res, 200, { ok: true, ...hub.editInbox(parts[0], messageId, text) });
+            } catch (err) { return sendJson(res, err?.message?.startsWith('no such job') ? 404 : 409, { ok: false, error: err?.message ?? String(err) }); }
           }
           if (req.method === 'POST' && parts.length === 2 && parts[1] === 'continue') {
             const body = await readBody(req);

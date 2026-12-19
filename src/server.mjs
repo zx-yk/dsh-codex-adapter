@@ -14,12 +14,13 @@ import { createWorktree, removeWorktree, listWorktrees, repoRootOf } from './wor
 import { resolveWorkerCwd } from './paths.mjs';
 import { detectOrchestrator } from './process-info.mjs';
 import { prepareSandboxTemp } from './sandbox-temp.mjs';
+import { readHistory, historyStats } from './history.mjs';
 
 // A custom TEMP without inheritable FullControl breaks every sandboxed command;
 // switch to the plugin's own directory before any dispatch.
 const sandboxTemp = prepareSandboxTemp();
 
-const server = new McpServer({ name: 'dsh-adapter', version: '0.2.16' });
+const server = new McpServer({ name: 'dsh-adapter', version: '0.2.17' });
 
 const tierSchema = z.enum(['flash', 'pro']).optional().describe('Worker model tier. flash = mechanical, well-scoped work (single-file edits, lookups, formatting); pro = multi-file changes, debugging, design judgment. Omit to use the session default. Ignored when worker= is set.');
 const effortSchema = z.enum(['off', 'high', 'max']).optional().describe('Reasoning effort for the worker. Omit to use the session default. With worker= it only applies when passed explicitly and the profile supports it (agy maps to low/medium/high).');
@@ -722,6 +723,50 @@ server.registerTool('dsh_worker_diff', {
   } catch (err) { return text({ error: err?.message ?? String(err) }); }
 });
 
+server.registerTool('dsh_worker_inbox', {
+  title: 'Inspect or edit a running worker inbox',
+  description: 'Inspect the pending inbox of a RUNNING hub worker (messages queued for the next step or next turn, with their delivery status), or withdraw/edit a message that has not been claimed yet. action="list" (default) returns next_step/next_turn; action="withdraw" removes one pending message by message_id; action="edit" replaces the text of one pending message. Once a message is claimed by a step it can no longer be withdrawn.',
+  inputSchema: {
+    job_id: z.string(),
+    action: z.enum(['list', 'withdraw', 'edit']).default('list').describe('list = show pending inbox; withdraw = remove a pending message; edit = replace its text'),
+    message_id: z.string().optional().describe('Message id for withdraw/edit (from a previous dsh_worker_message or the inbox list)'),
+    message: z.string().min(1).max(16000).optional().describe('New text for action="edit"'),
+  },
+}, async ({ job_id, action, message_id, message }) => {
+  if (!job_id.startsWith('hub-')) return text({ error: 'the inbox is only available for hub jobs' });
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try {
+    if (action === 'withdraw') {
+      if (!message_id) return text({ error: 'message_id is required for action="withdraw"' });
+      return text(await hub.withdraw(job_id, message_id));
+    }
+    if (action === 'edit') {
+      if (!message_id) return text({ error: 'message_id is required for action="edit"' });
+      if (!message) return text({ error: 'message is required for action="edit"' });
+      return text(await hub.editInbox(job_id, message_id, message));
+    }
+    return text(await hub.inbox(job_id));
+  } catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_worker_history', {
+  title: 'Query persisted worker history',
+  description: 'Read the durable worker-task history (every terminal job, across restarts) with optional filters and pagination, plus aggregate stats. Use it to find a previous job id, review what ran before, or inspect past results. Live jobs are read with dsh_worker_status instead.',
+  inputSchema: {
+    tier: z.enum(['flash', 'pro']).optional().describe('Filter by tier'),
+    status: z.string().optional().describe('Filter by terminal status (done, failed, cancelled, needs_input)'),
+    source: z.string().optional().describe('Filter by source (orchestrator id)'),
+    limit: z.number().int().min(1).max(500).default(50).describe('Maximum records to return'),
+    offset: z.number().int().min(0).default(0).describe('Pagination offset (newest first)'),
+  },
+}, async ({ tier, status, source, limit, offset }) => {
+  try {
+    const filter = { ...(tier === undefined ? {} : { tier }), ...(status === undefined ? {} : { status }), ...(source === undefined ? {} : { source }) };
+    const { records, total } = readHistory({ ...filter, limit, offset });
+    return text({ records, total, stats: historyStats(filter) });
+  } catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
 server.registerTool('dsh_worker_worktree', {
   title: 'List or remove worker git worktrees',
   description: 'List git worktrees of a repository or remove one created by an isolation="worktree" dispatch. action="list" (default) lists worktrees under a cwd; action="remove" removes the given worktree path (force) and optionally its branch. Use the worktree fields reported in a dispatch result to merge or discard isolated work.',
@@ -785,7 +830,7 @@ server.registerTool('dsh_worker_continue', {
 
 server.registerTool('dsh_worker_cancel', {
   title: 'Cancel DSH worker',
-  description: 'Cancel a running worker job: terminates its runtime process and releases its cwd lock. Use it when a workspace lock is held by a job that is stuck or no longer needed, so a new dispatch to that cwd can proceed.',
+  description: 'Cancel a running worker job and release its cwd lock. Uses the host native agent.cancel() first, so the DSH session stays alive for dsh_worker_continue; it falls back to disposing the runtime only if the host lacks native cancel or the agent does not become idle within 10s.',
   inputSchema: { job_id: z.string() },
 }, async ({ job_id }) => {
   if (job_id.startsWith('hub-')) {

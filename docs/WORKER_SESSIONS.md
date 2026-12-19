@@ -88,3 +88,11 @@ failure_kind: timeout | stall | lease | cancelled | agent_error | turn_failed
 
 - `idle_release_seconds` (global config, 0–3600, default 300)
 - `config_drift` in `dsh_worker_config` explains file-vs-session differences
+
+## Pending inbox control
+
+`dsh_worker_inbox` lists a running worker's `next_step` / `next_turn` messages
+with their ledger status. `action="withdraw"` removes a still-pending message
+by `message_id`; `action="edit"` replaces its text. A claimed message can no
+longer be changed. `dsh_worker_history` queries the durable task history
+across restarts with optional tier/status/source filters.
