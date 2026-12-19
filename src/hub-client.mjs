@@ -101,10 +101,18 @@ export const hub = {
   },
   cancel: (id) => call(`/jobs/${safeId(id)}/cancel`, { method: 'POST' }).then((b) => b.job),
   log: (id) => call(`/jobs/${safeId(id)}/log`).then((b) => ({ job: b.job, log: b.log ?? [] })),
-  message: (id, message, mode) => call(`/jobs/${safeId(id)}/message`, {
+  message: (id, message, mode, clientMessageId) => call(`/jobs/${safeId(id)}/message`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ message, ...(mode === undefined ? {} : { mode }) }),
+    body: JSON.stringify({
+      message,
+      ...(mode === undefined ? {} : { mode }),
+      ...(clientMessageId === undefined ? {} : { client_message_id: clientMessageId }),
+    }),
   }),
+  // Compare one file from a job's latest workspace/changes summary. The hub
+  // answers { available, diff } (or { available:false, reason }); never throws
+  // for a job that simply produced no summary.
+  diff: (id, index) => call(`/jobs/${safeId(id)}/diff?index=${Math.max(0, Number(index) || 0)}`),
   continue: (id, text, timeoutSeconds) => call(`/jobs/${safeId(id)}/continue`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ text, ...(timeoutSeconds === undefined ? {} : { timeout_seconds: timeoutSeconds }) }),

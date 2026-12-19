@@ -42,8 +42,19 @@ function note(msg) { console.log('  -- ' + msg); }
 
 function spawnTracked(cmd, args, opts = {}) {
   const child = spawn(cmd, args, { stdio: ['ignore', 'ignore', 'ignore'], ...opts });
+  // A missing executable emits 'error' asynchronously; without a listener it
+  // crashes the whole verifier (Windows has no sleep(1)).
+  child.on('error', () => {});
   spawned.push(child);
   return child;
+}
+
+/** A long-lived non-worker process, cross-platform. */
+function spawnSleeper() {
+  if (process.platform === 'win32') {
+    return spawnTracked(process.execPath, ['-e', 'setTimeout(() => {}, 300000)']);
+  }
+  return spawnTracked('sleep', ['300']);
 }
 
 async function waitDead(pid, maxMs = 3000) {
@@ -108,7 +119,7 @@ console.log('== 1b. shard mirror carries pid/pgid into the merged feed ==');
 
 // ------------------------------------- deterministic kills with injected ps
 console.log('== 2. killWorkerProcess with injected ps ==');
-const s1 = spawnTracked('sleep', ['300']);
+const s1 = spawnSleeper();
 await sleep(300);
 check('sleep spawns and lives', procAlive(s1.pid));
 await (async () => {
@@ -151,7 +162,7 @@ if (!psAvailable) {
   note('SKIPPED: /bin/ps is not executable in this environment (sandbox denies it) - the real-command-line checks above ran with injected ps instead');
 } else {
   note('ps available: running real command-line verification');
-  const s2 = spawnTracked('sleep', ['300']);
+  const s2 = spawnSleeper();
   await sleep(300);
   check('real ps: procAlive sees the live sleep', procAlive(s2.pid) === true);
   await (async () => {
@@ -200,7 +211,7 @@ try {
 if (!pgrepAvailable) {
   note('SKIPPED: pgrep unavailable in this environment');
 } else {
-  const s5 = spawnTracked('sleep', ['300']);
+  const s5 = spawnSleeper();
   await sleep(400);
   let cmd = null;
   try {
@@ -286,7 +297,7 @@ console.log('== 4. hub route handlers driven through apply(ctx) with a mock webS
   check('route proc-kill: invalid pid -> 400', r.status === 400 && r.json?.ok === false);
   r = await call('/proc-kill', 'POST', BASE + '/proc-kill', JSON.stringify({ pid: 5, pgid: 'y' }));
   check('route proc-kill: invalid pgid -> 400', r.status === 400 && r.json?.ok === false);
-  const s4 = spawnTracked('sleep', ['300']);
+  const s4 = spawnSleeper();
   await sleep(300);
   r = await call('/proc-kill', 'POST', BASE + '/proc-kill', JSON.stringify({ pid: s4.pid }));
   check('route proc-kill: missing job_id -> 400', r.status === 400 && r.json?.ok === false);
@@ -335,7 +346,7 @@ if (routesLive) {
   check('live proc-alive: negative pid -> 400', a.res.status === 400 && a.body?.ok === false);
   a = await getJson('/proc-kill', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pid: 'x' }) });
   check('live proc-kill: invalid pid -> 400', a.res.status === 400 && a.body?.ok === false);
-  const s3 = spawnTracked('sleep', ['300']);
+  const s3 = spawnSleeper();
   await sleep(300);
   a = await getJson('/proc-kill', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pid: s3.pid }) });
   check('live proc-kill: missing job_id -> 400', a.res.status === 400 && a.body?.ok === false);

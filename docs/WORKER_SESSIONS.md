@@ -12,9 +12,44 @@ surface lets an orchestrator follow, steer, continue and inspect that session.
 | `dsh_worker_status` | Read the current view (`failure_kind`, tokens, route) |
 | `dsh_worker_watch` | Follow live events with a cursor |
 | `dsh_worker_log` | Read the bounded step/tool/text/turn event ring |
-| `dsh_worker_message` | Steer a **running** job (`agent.steer`) |
+| `dsh_worker_message` | Steer / interrupt / queue a **running** job; optional `client_message_id` dedupe |
+| `dsh_worker_diff` | Changed files per turn and per-file unified diff (`workspaceChanges`) |
 | `dsh_worker_continue` | Continue a **settled** job in the same session |
 | `dsh_worker_cancel` | Cancel and release the workspace lock |
+
+## Message delivery ledger and queue mode
+
+`dsh_worker_message` records the real lifecycle of every orchestrator message:
+`queued` (inserted into the DSH inbox), `claimed` (a step took it), and
+`delivered` (it became a model-visible `user/message`). The ledger is
+`message_log` in the job view, capped at 50 entries. A `client_message_id`
+makes a retried send idempotent: the same id returns `duplicate: true` and
+delivers nothing. `mode` is one of:
+
+- `steer` (default) — fold the text into the current turn at the next step boundary;
+- `interrupt` — cancel the active turn first, wait for idle, then steer the correction;
+- `queue` — run the text as a separate next turn after the current work settles.
+
+## Budget caps
+
+`dsh_run_worker` and `dsh_spawn_worker` accept an optional `budget` object:
+`{tokens, tool_calls, max_steps}`. A running job that crosses any cap is failed
+with `failure_kind: "budget"` and its runtime is disposed; the hub checks on
+every session event and in the 30s watchdog sweep. Omitted caps are unlimited,
+so existing behaviour is unchanged.
+
+## Dispatch idempotency
+
+Both dispatch tools accept `idempotency_key`. A retry carrying the same key
+returns the original job (`duplicate: true`) instead of starting a second
+writer in the workspace.
+
+## Workspace change summaries
+
+`dsh_worker_diff` reads the host `workspaceChanges` service: each job view
+carries `changed_files` (files, added/deleted lines) from the latest turn, and
+`dsh_worker_diff(job_id, index)` returns the unified diff of one listed file.
+Hosts without the service report `available: false` with a reason.
 
 ## Warm and cold continuation
 

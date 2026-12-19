@@ -81,6 +81,17 @@ export function readHistoryIds() {
 let recordCount = null;
 let appendsSinceSync = 0;
 
+function renameWithRetry(from, to) {
+  const RETRYABLE = new Set(['EPERM', 'EBUSY', 'EACCES']);
+  for (let attempt = 0; ; attempt++) {
+    try { renameSync(from, to); return; }
+    catch (err) {
+      if (!RETRYABLE.has(err?.code) || attempt >= 8) throw err;
+      // Synchronous backoff without a busy loop; Windows lock windows are short.
+      try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1)); } catch {}
+    }
+  }
+}
 function pruneIfNeeded() {
   let size;
   try { size = statSync(FILE).size; } catch { return; }
@@ -96,7 +107,11 @@ function pruneIfNeeded() {
   const kept = all.slice(-MAX_RECORDS);
   const temp = `${FILE}.tmp-${process.pid}`;
   writeFileSync(temp, kept.join('\n') + (kept.length ? '\n' : ''));
-  renameSync(temp, FILE);
+  // Windows can transiently refuse a rename with EPERM/EBUSY while an indexer,
+  // antivirus scan or a concurrent reader holds the destination open. A few
+  // bounded retries ride that out instead of failing the append (and the
+  // caller's settle path) on a lock that clears in milliseconds.
+  renameWithRetry(temp, FILE);
   recordCount = kept.length;
   appendsSinceSync = 0;
 }

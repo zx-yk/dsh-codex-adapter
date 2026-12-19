@@ -18,12 +18,21 @@ import { prepareSandboxTemp } from './sandbox-temp.mjs';
 // switch to the plugin's own directory before any dispatch.
 const sandboxTemp = prepareSandboxTemp();
 
-const server = new McpServer({ name: 'dsh-adapter', version: '0.2.14' });
+const server = new McpServer({ name: 'dsh-adapter', version: '0.2.15' });
 
 const tierSchema = z.enum(['flash', 'pro']).optional().describe('Worker model tier. flash = mechanical, well-scoped work (single-file edits, lookups, formatting); pro = multi-file changes, debugging, design judgment. Omit to use the session default. Ignored when worker= is set.');
 const effortSchema = z.enum(['off', 'high', 'max']).optional().describe('Reasoning effort for the worker. Omit to use the session default. With worker= it only applies when passed explicitly and the profile supports it (agy maps to low/medium/high).');
 const workerSchema = z.string().optional().describe('Named CLI worker profile (e.g. "agy" or "grok"). Explicit opt-in only: set it when the user explicitly asks for that external coding CLI, never as a default. When set, dispatch bypasses tier/mode and runs the task through that CLI; the profile pins backend×model×effort. See dsh_worker_config output, worker_profiles field, for the available profiles.');
 const allowConcurrentCwdSchema = z.boolean().optional().describe('Allow this dispatch even though another running worker already holds the same cwd (workspace) lock. Default false: concurrent writers corrupt a shared repo, so the second dispatch is refused with the holder info instead of queueing. Set true only for read-only tasks.');
+// Optional hard caps for one worker job. Zero/omitted = no cap (unchanged
+// default). Enforced on every session event by the hub and by the 30s
+// watchdog sweep, so a looping worker stops without waiting for the timeout.
+const budgetSchema = z.object({
+  tokens: z.number().int().positive().optional().describe('Cap on total input+output tokens for this job'),
+  tool_calls: z.number().int().positive().optional().describe('Cap on tool calls for this job'),
+  max_steps: z.number().int().positive().optional().describe('Cap on agent steps (one model call plus its tools) for this job'),
+}).optional().describe('Optional hard caps for this job: {tokens?, tool_calls?, max_steps?}. Omitted = no budget cap (timeout/stall rules still apply).');
+const idempotencyKeySchema = z.string().min(1).max(200).optional().describe('Optional deduplication key: retrying a dispatch with the same key returns the original job instead of starting a second writer.');
 
 // Session-level configuration. This MCP server process lives exactly as long
 // as one Claude Code / Codex session, so plain memory IS session scope.
@@ -148,6 +157,21 @@ function originRefusal(res) {
  * settle without this side ever hearing about it, and a stale lock must not
  * permanently block the cwd.
  */
+/**
+ * A retry carrying an idempotency_key must get the ORIGINAL job back even when
+ * that job still holds the cwd lock: otherwise the duplicate dispatch is
+ * refused by the lock its own first attempt took, which reads as a failure.
+ * The hub is the authority (spawn() dedupes synchronously); this lookup just
+ * answers early, before the lock is attempted.
+ */
+async function findIdempotentJob(key) {
+  if (typeof key !== 'string' || key.trim() === '') return undefined;
+  try {
+    const jobs = await hub.list();
+    return Array.isArray(jobs) ? jobs.find((j) => j?.idempotency_key === key) : undefined;
+  } catch { return undefined; }
+}
+
 async function acquireDispatchLock({ cwd, backend, mode, allowConcurrent }) {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -253,13 +277,19 @@ server.registerTool('dsh_run_worker', {
     cwd: z.string().optional().describe('Workspace directory for the worker. Relative paths resolve against the caller\'s current workspace; "." or "current" mean the current workspace. Omit for the current workspace.'),
     timeout_seconds: z.number().int().positive().max(7200).optional(),
     allow_concurrent_cwd: allowConcurrentCwdSchema,
+    budget: budgetSchema,
+    idempotency_key: idempotencyKeySchema,
   },
-}, async ({ task, tier, effort, worker, cwd, timeout_seconds, allow_concurrent_cwd }, extra) => {
+}, async ({ task, tier, effort, worker, cwd, timeout_seconds, allow_concurrent_cwd, budget, idempotency_key }, extra) => {
   if (!sessionConfig.enabled) return dispatchDisabled();
   const workDir = resolveWorkerCwd(cwd);
   const e = effort ?? sessionConfig.default_effort;
   const timeout = timeout_seconds ?? sessionConfig.default_timeout_seconds;
   const depthLimit = depthLimitNow();
+  if (idempotency_key !== undefined) {
+    const prior = await findIdempotentJob(idempotency_key);
+    if (prior) return text({ ...prior, duplicate: true, note: 'idempotency_key matched an existing job; no new worker was started' });
+  }
 
   // CLI profile dispatch: worker= names a profile and bypasses the
   // hub/standalone tier logic entirely (no tier policy, no escalation — the
@@ -299,6 +329,7 @@ server.registerTool('dsh_run_worker', {
           task, tier: t, effort: e, cwd: workDir, source: ORCHESTRATOR,
           preset: presetForTier(t), timeoutSeconds: timeout,
           binding: bindingForTier(t), origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd,
+          budget, idempotencyKey: idempotency_key,
         }));
         if (lock.holder) updateCwdLockHolder({ cwd: workDir, jobId: spawned.id });
         rememberHubOrigin(spawned.id, origin.origin);
@@ -331,7 +362,7 @@ server.registerTool('dsh_run_worker', {
     if (!origin.ok) return { refusal: originRefusal(origin) };
     let job;
     try {
-      job = await startJob({ task, tier: t, effort: e, cwd: workDir, timeoutMs: timeout * 1000, source: ORCHESTRATOR, origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd, ...bindingForTier(t) });
+      job = await startJob({ task, tier: t, effort: e, cwd: workDir, timeoutMs: timeout * 1000, source: ORCHESTRATOR, origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd, budget, ...bindingForTier(t) });
     } catch (err) {
       if (err instanceof CwdLockError) return { refusal: text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder }) };
       throw err;
@@ -464,11 +495,17 @@ server.registerTool('dsh_spawn_worker', {
     cwd: z.string().optional().describe('Workspace directory for the worker. Relative paths resolve against the caller\'s current workspace; "." or "current" mean the current workspace. Omit for the current workspace.'),
     allow_concurrent_cwd: allowConcurrentCwdSchema,
     lease_seconds: z.number().int().min(60).max(3600).optional().describe('Opt-in dispatcher lease; expires if the caller stops polling'),
+    budget: budgetSchema,
+    idempotency_key: idempotencyKeySchema,
   },
-}, async ({ task, tier, effort, worker, cwd, allow_concurrent_cwd, lease_seconds }) => {
+}, async ({ task, tier, effort, worker, cwd, allow_concurrent_cwd, lease_seconds, budget, idempotency_key }) => {
   if (!sessionConfig.enabled) return dispatchDisabled();
   const workDir = resolveWorkerCwd(cwd);
   const depthLimit = depthLimitNow();
+  if (idempotency_key !== undefined) {
+    const prior = await findIdempotentJob(idempotency_key);
+    if (prior) return text({ ...prior, duplicate: true, note: 'idempotency_key matched an existing job; no new worker was started' });
+  }
   // This tool starts the job and returns immediately, so the cap is the
   // session default (there is no per-call timeout_seconds in its schema).
   const timeout = sessionConfig.default_timeout_seconds;
@@ -503,6 +540,7 @@ server.registerTool('dsh_spawn_worker', {
         task, tier: t, effort: e, cwd: workDir, source: ORCHESTRATOR,
         preset: presetForTier(t), timeoutSeconds: timeout,
         binding: bindingForTier(t), origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd, leaseSeconds: lease_seconds,
+        budget, idempotencyKey: idempotency_key,
       }));
       if (lock.holder) updateCwdLockHolder({ cwd: workDir, jobId: spawned.id });
       rememberHubOrigin(spawned.id, origin.origin);
@@ -516,7 +554,7 @@ server.registerTool('dsh_spawn_worker', {
   const origin = extendOrigin({ inherited: INHERITED_ORIGIN, backend: 'standalone', cwd: workDir, source: ORCHESTRATOR, depthLimit });
   if (!origin.ok) return originRefusal(origin);
   try {
-    const job = await startJob({ task, tier: t, effort: e, cwd: workDir, timeoutMs: timeout * 1000, source: ORCHESTRATOR, origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd, ...bindingForTier(t) });
+    const job = await startJob({ task, tier: t, effort: e, cwd: workDir, timeoutMs: timeout * 1000, source: ORCHESTRATOR, origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd, budget, ...bindingForTier(t) });
     return text(jobView(job));
   } catch (err) {
     if (err instanceof CwdLockError) return text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder });
@@ -633,19 +671,39 @@ server.registerTool('dsh_worker_log', {
   return text({ job_id, job: jobView(job, { withResult: true }), log: (job.events ?? []).slice(-limit) });
 });
 
+server.registerTool('dsh_worker_diff', {
+  title: 'Show what a worker changed',
+  description: 'Read the per-turn file-change summary of a hub worker job (from the host workspaceChanges service): changed files, added/deleted lines. With index, return the unified diff of one listed file. Jobs run by an older host without workspaceChanges report available=false with a reason.',
+  inputSchema: {
+    job_id: z.string(),
+    index: z.number().int().min(0).optional().describe('When set, return the diff of the file at this index in changed_files.files'),
+  },
+}, async ({ job_id, index }) => {
+  if (!job_id.startsWith('hub-')) return text({ error: 'change summaries are only available for hub jobs' });
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try {
+    if (index === undefined) {
+      const view = await hub.get(job_id, 0);
+      return text({ job_id, changed_files: view?.changed_files ?? null, changes_seq: view?.changes_seq ?? null, note: view?.changed_files ? undefined : 'no workspace change summary recorded yet (it is written at the end of each turn)' });
+    }
+    return text({ job_id, index, ...(await hub.diff(job_id, index)) });
+  } catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
 server.registerTool('dsh_worker_message', {
   title: 'Steer or interrupt a running DSH worker',
   description: 'Reach a RUNNING hub worker without starting a new dispatch. mode="steer" (default) queues the text for the next step boundary, so the worker keeps the work it already did. mode="interrupt" aborts the active turn immediately and then delivers the text, for when the worker is heading the wrong way and a step boundary is too late. The session survives either way: dsh_worker_continue can follow up afterwards. Use dsh_worker_continue for work that has already settled.',
   inputSchema: {
     job_id: z.string(),
     message: z.string().min(1).max(16000),
-    mode: z.enum(['steer', 'interrupt']).optional().describe('steer = queue for the next step (keeps current work); interrupt = abort the active turn now, then deliver. Default steer.'),
+    mode: z.enum(['steer', 'interrupt', 'queue']).optional().describe('steer = fold into the current turn at the next step boundary (default); interrupt = abort the active turn now, then deliver; queue = run as a separate next turn after the current work settles.'),
+    client_message_id: z.string().min(1).max(200).optional().describe('Optional idempotency key for this message: resending with the same id returns duplicate=true instead of delivering twice.'),
   },
-}, async ({ job_id, message, mode }) => {
+}, async ({ job_id, message, mode, client_message_id }) => {
   if (!job_id.startsWith('hub-')) return text({ error: 'live messages are only supported for hub jobs' });
   if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
   try {
-    return text(await hub.message(job_id, message, mode));
+    return text(await hub.message(job_id, message, mode, client_message_id));
   } catch (err) { return text({ error: err?.message ?? String(err) }); }
 });
 

@@ -8,6 +8,7 @@ import { acquireCwdLock } from './cwd-lock.mjs';
 import { appendHistory, readHistoryIds } from './history.mjs';
 import { ORIGIN_CHAIN_ENV, ORIGIN_DEPTH_ENV } from './origin-guard.mjs';
 import { readGlobalConfig } from './install/install.mjs';
+import { budgetProblem } from './job-watchdog.mjs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
@@ -101,6 +102,8 @@ export function jobView(j, { withResult = false } = {}) {
     pid: j.pid ?? null, pgid: j.pgid ?? null,
     origin_depth: j.origin_depth ?? null, origin_chain: j.origin_chain ?? null,
     startedAt: j.startedAt, endedAt: j.endedAt,
+    ...(j.failureKind === undefined ? {} : { failure_kind: j.failureKind }),
+    ...(j.budget === undefined ? {} : { budget: j.budget }),
   };
   // CLI jobs: live activity + liveness ("在动" vs "卡死") for dsh_worker_status.
   if (j.activity) {
@@ -151,7 +154,7 @@ export function registerJob(job) {
   return job;
 }
 
-export async function startJob({ task, tier = 'flash', effort = 'max', cwd, maxTokens = 49_152, timeoutMs = 1_800_000, source = 'api', origin = null, allowConcurrentCwd = false, provider, model }) {
+export async function startJob({ task, tier = 'flash', effort = 'max', cwd, maxTokens = 49_152, timeoutMs = 1_800_000, source = 'api', origin = null, allowConcurrentCwd = false, provider, model, budget }) {
   const tierInfo = TIERS[tier];
   if (!tierInfo) throw new Error(`unknown tier "${tier}" (expected: ${Object.keys(TIERS).join(', ')})`);
   // The caller (the MCP server, which owns session-level config) may bind this
@@ -182,6 +185,7 @@ export async function startJob({ task, tier = 'flash', effort = 'max', cwd, maxT
     origin_depth: origin?.depth ?? null, origin_chain: origin?.chain ?? null,
     result: null, error: null, stopReason: null, harness: null,
     waiters: [], _releaseCwdLock: releaseLock,
+    ...(budget && typeof budget === 'object' ? { budget: { tokens: Number(budget.tokens) > 0 ? Math.floor(Number(budget.tokens)) : 0, tool_calls: Number(budget.tool_calls) > 0 ? Math.floor(Number(budget.tool_calls)) : 0, max_steps: Number(budget.max_steps) > 0 ? Math.floor(Number(budget.max_steps)) : 0 } } : {}),
   };
 
   let deadlineTimer = null;
@@ -273,6 +277,26 @@ export async function startJob({ task, tier = 'flash', effort = 'max', cwd, maxT
           break;
         }
         case 'turn/end': job.stopReason = e.data?.reason?.kind ?? null; break;
+      }
+      // Budget caps: stop the runtime the moment a cap is crossed instead of
+      // waiting for the timeout. Same rule the hub enforces.
+      const overBudget = budgetProblem(job);
+      if (overBudget) {
+        job.status = 'failed';
+        job.failureKind = overBudget.kind;
+        job.error = overBudget.reason;
+        job.stopReason = 'budget';
+        job.endedAt = new Date().toISOString();
+        job.disposing = true;
+        publishStatus();
+        Promise.resolve(harness.close()).catch(() => {}).finally(() => {
+          job.disposing = false;
+          job._releaseCwdLock?.();
+          job._releaseCwdLock = null;
+          publishStatus();
+          for (const w of job.waiters.splice(0)) w();
+        });
+        return;
       }
       publishStatus();
     };

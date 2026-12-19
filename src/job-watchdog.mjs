@@ -27,6 +27,36 @@ export function jobProblem(job, now, stallSeconds = DEFAULT_STALL_SECONDS) {
   return null;
 }
 
+/**
+ * Budget rules, evaluated alongside the time/stall rules above. A worker that
+ * loops tool calls or burns tokens without hitting the stall window can still
+ * consume an unbounded amount of quota; these caps stop it on the event that
+ * crosses the line. Zero/undefined means "no cap" so existing deployments are
+ * unchanged.
+ *
+ * @param {{status?: string, tokens?: {input?: number, output?: number, reasoning?: number}, toolCalls?: number, step?: number, budget?: {tokens?: number, tool_calls?: number, max_steps?: number}}} job
+ * @returns {{kind: string, reason: string} | null}
+ */
+export function budgetProblem(job) {
+  if (!job || job.status !== 'running') return null;
+  const budget = job.budget ?? {};
+  const tokensCap = Number(budget.tokens) > 0 ? Number(budget.tokens) : 0;
+  const callsCap = Number(budget.tool_calls) > 0 ? Number(budget.tool_calls) : 0;
+  const stepsCap = Number(budget.max_steps) > 0 ? Number(budget.max_steps) : 0;
+  const t = job.tokens ?? {};
+  const usedTokens = (Number(t.input) || 0) + (Number(t.output) || 0);
+  if (tokensCap > 0 && usedTokens >= tokensCap) {
+    return { kind: 'budget', reason: `token budget exceeded: ${usedTokens} of ${tokensCap} tokens used` };
+  }
+  if (callsCap > 0 && (Number(job.toolCalls) || 0) >= callsCap) {
+    return { kind: 'budget', reason: `tool-call budget exceeded: ${job.toolCalls} of ${callsCap} tool calls` };
+  }
+  if (stepsCap > 0 && (Number(job.step) || 0) >= stepsCap) {
+    return { kind: 'budget', reason: `step budget exceeded: ${job.step} of ${stepsCap} steps` };
+  }
+  return null;
+}
+
 /** How long a running job has been quiet, in seconds (null when unknown). */
 export function quietSeconds(job, now = Date.now()) {
   const last = Date.parse(job?.lastEventAt ?? job?.startedAt ?? '');

@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code data-adapter-version>0.2.14</code> &middot; Requires DSH <code>0.2.2-rc.1+</code> running (hub mode)</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code data-adapter-version>0.2.15</code> &middot; Requires DSH <code>0.2.2-rc.1+</code> running (hub mode)</sub>
 </p>
 
 <p align="center">
@@ -150,13 +150,14 @@ The plugin's marketplace entry exposes the same tools. Ask for a worker, or use 
 
 | Tool | Purpose |
 |---|---|
-| `dsh_run_worker` | Run one task and block until it finishes |
-| `dsh_spawn_worker` | Start a task in the background; returns a job id |
+| `dsh_run_worker` | Run one task and block until it finishes; optional `budget` and `idempotency_key` |
+| `dsh_spawn_worker` | Start a task in the background; returns a job id; optional `budget` and `idempotency_key` |
 | `dsh_worker_status` | Live jobs, current tool, tokens, workspace locks, failure kind |
 | `dsh_worker_result` | Fetch a job's final result, optionally waiting |
 | `dsh_worker_watch` | Follow a running job: new tool calls, arguments, results and assistant text since a cursor |
 | `dsh_worker_log` | Read the bounded step/tool/text/turn log of one job |
-| `dsh_worker_message` | Steer a running worker without a new dispatch |
+| `dsh_worker_message` | Steer, interrupt or queue a message for a running worker; optional `client_message_id` dedupe |
+| `dsh_worker_diff` | See which files a worker changed (per-turn `workspaceChanges` summary); pass `index` for one file diff |
 | `dsh_worker_continue` | Continue a settled worker in the same session |
 | `dsh_worker_cancel` | Cancel a job and release its lock |
 | `dsh_worker_config` | Read or change session tier / mode / route / policy |

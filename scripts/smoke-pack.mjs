@@ -52,6 +52,7 @@ const EXPECTED_TOOLS = [
   'dsh_worker_message',
   'dsh_worker_continue',
   'dsh_worker_cancel',
+  'dsh_worker_diff',
 ].sort();
 
 const HOST_RUNTIME_PACKAGES = [

@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.14</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.15</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
 </p>
 
 <p align="center">
@@ -147,13 +147,14 @@ spawn ds-pro 审查 db/migrations 下的迁移并列出风险
 
 | 工具 | 作用 |
 |---|---|
-| `dsh_run_worker` | 运行一个任务并阻塞到完成 |
-| `dsh_spawn_worker` | 后台启动任务，返回 job id |
+| `dsh_run_worker` | 运行一个任务并阻塞到完成（可带 `budget`、`idempotency_key`） |
+| `dsh_spawn_worker` | 后台启动任务，返回 job id（可带 `budget`、`idempotency_key`） |
 | `dsh_worker_status` | 实时任务、当前工具、token、工作区锁、失败类型 |
 | `dsh_worker_result` | 取任务最终结果，可等待 |
 | `dsh_worker_watch` | 跟进运行中的任务：按 cursor 返回新的工具调用、参数、结果与助手文本 |
 | `dsh_worker_log` | 读取单个任务有界的步骤/工具/文本/回合日志 |
-| `dsh_worker_message` | 给运行中的 worker 追加指令，不新开一轮派发 |
+| `dsh_worker_message` | 给运行中的 worker 追加指令（`steer` / `interrupt` / `queue`），可带 `client_message_id` 去重 |
+| `dsh_worker_diff` | 查看 worker 改了哪些文件（`workspaceChanges` 每轮摘要）；传 `index` 取单个文件的 diff |
 | `dsh_worker_continue` | 在同一个会话里继续一个已结束的 worker |
 | `dsh_worker_cancel` | 取消任务并释放锁 |
 | `dsh_worker_config` | 读取或修改会话级档位/模式/路由/策略 |
