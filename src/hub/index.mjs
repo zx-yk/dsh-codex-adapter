@@ -194,6 +194,29 @@ export class WorkerRegistry {
   }
 
   /**
+   * Enforce the read-only reviewer role with the HOST's own mechanisms rather
+   * than a prompt request:
+   *   - a durable 'sandbox/mode' event pins this session to read-only, which
+   *     the sandbox policy resolves for every confined file/process call;
+   *   - a tool restriction removes the write tools from the model's tool list.
+   * Both are per-agent, so other workers in the same host are unaffected.
+   */
+  applyReviewerPolicy(agentCtx, agent) {
+    try {
+      if (agent?.session?.append) agent.session.append('sandbox/mode', { mode: 'read-only' });
+    } catch (err) {
+      this.ctx.logger?.warn?.(`dsh-adapter: reviewer sandbox mode not applied: ${err?.message ?? err}`);
+    }
+    try {
+      if (typeof agentCtx?.tools?.restrict === 'function') {
+        agentCtx.tools.restrict({ deny: ['write', 'edit', 'apply_patch', 'str_replace_editor'] });
+      }
+    } catch (err) {
+      this.ctx.logger?.warn?.(`dsh-adapter: reviewer tool restriction not applied: ${err?.message ?? err}`);
+    }
+  }
+
+  /**
    * Record the real lifecycle of every orchestrator message: inserted into the
    * DSH inbox, claimed by a step, and finally visible in the model transcript.
    * Without this ledger dsh_worker_message could only report "steer() did not
@@ -260,6 +283,8 @@ export class WorkerRegistry {
       changed_files: job.changedFiles ?? null,
       changes_seq: job.changesSeq ?? null,
       budget: job.budget ?? null,
+      role: job.role ?? 'developer',
+      ...(job.worktree === undefined ? {} : { worktree: job.worktree }),
       idempotency_key: job.idempotencyKey ?? null,
       lease_expires_at: job.lease === undefined ? null : new Date(job.lease.expiresAt).toISOString(),
       ...(job.questions === undefined ? {} : { questions: job.questions }),
@@ -428,7 +453,7 @@ export class WorkerRegistry {
     return { binding: bound, effort };
   }
 
-  async spawn({ task, tier = 'flash', effort = 'max', cwd, source = 'api', provider, model, preset, timeout_seconds, lease_seconds, allow_concurrent_cwd: allowConcurrentCwd = false, budget, idempotency_key: idempotencyKey }) {
+  async spawn({ task, tier = 'flash', effort = 'max', cwd, source = 'api', provider, model, preset, timeout_seconds, lease_seconds, allow_concurrent_cwd: allowConcurrentCwd = false, budget, idempotency_key: idempotencyKey, role: roleRaw, worktree }) {
     if (typeof task !== 'string' || task.trim() === '') {
       throw new Error('task must be a non-empty string');
     }
@@ -444,6 +469,13 @@ export class WorkerRegistry {
       if (!Number.isInteger(lease_seconds) || lease_seconds < 60 || lease_seconds > 3600) throw new Error('lease_seconds must be an integer from 60 to 3600');
     }
     const normalizedBudget = this.normalizeBudget(budget);
+    // Worker role: 'developer' (default, full tools) or 'reviewer' (read-only).
+    // A reviewer runs under the host's own read-only sandbox plus a tool mask,
+    // so "read-only fan-out" is enforced instead of merely suggested.
+    if (roleRaw !== undefined && roleRaw !== 'developer' && roleRaw !== 'reviewer') {
+      throw new Error('role must be developer | reviewer');
+    }
+    const role = roleRaw === 'reviewer' ? 'reviewer' : 'developer';
     if (idempotencyKey !== undefined) {
       if (typeof idempotencyKey !== 'string' || idempotencyKey.trim() === '' || idempotencyKey.length > 200) throw new Error('idempotency_key must be a non-empty string up to 200 chars');
       const prior = this.idempotency.get(idempotencyKey);
@@ -501,6 +533,8 @@ export class WorkerRegistry {
       result: null, error: null, stopReason: null, handle: null, waiters: [],
       lastText: '', texts: [], events: [], eventSeq: 0, disposing: false,
       continued_from: null, messages: { delivered: 0, pending: 0, refused: 0 }, messageLog: [],
+      ...(role === 'reviewer' ? { role } : {}),
+      ...(worktree && typeof worktree === 'object' ? { worktree } : {}),
       ...(normalizedBudget === undefined ? {} : { budget: normalizedBudget }),
       ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
       ...(lease_seconds === undefined ? {} : { lease: { seconds: lease_seconds, expiresAt: Date.now() + lease_seconds * 1000 } }),
@@ -544,9 +578,10 @@ export class WorkerRegistry {
           model: selection.model,
           ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
         },
-        setup: async (agentCtx) => {
+        setup: async (agentCtx, agent) => {
           installModelSelection(agentCtx, { current: selection, assembled: undefined });
           if (presets !== undefined) await presets.mount(agentCtx, presetId);
+          if (role === 'reviewer') this.applyReviewerPolicy(agentCtx, agent);
           // Nobody attends a worker session, so a question would wait forever
           // (#13). Claim this agent's requests ahead of the Web answerer.
           installWorkerQuestionHandoff(agentCtx, job, () => this.publish(), () => this.sessionJobs.get(sessionId) ?? job);
@@ -840,6 +875,8 @@ export class WorkerRegistry {
       result: null, error: null, stopReason: null, handle: null, waiters: [], lastText: '',
       events: [], eventSeq: 0, disposing: false, continued_from: previous.id,
       messages: { delivered: 0, pending: 0, refused: 0 }, messageLog: [], texts: [],
+      ...(previous.role === undefined ? {} : { role: previous.role }),
+      ...(previous.worktree === undefined ? {} : { worktree: previous.worktree }),
       ...(previous.budget === undefined ? {} : { budget: previous.budget }),
     };
     this.jobs.set(newId, job);
@@ -858,8 +895,9 @@ export class WorkerRegistry {
         handle = await this.ctx.agents.resume({
           resumeSessionId: previous.sessionId,
           agentOptions: { provider: previous.provider, model: previous.model, ...(previous.effort === undefined ? {} : { reasoningEffort: previous.effort }) },
-          setup: async (agentCtx) => {
+          setup: async (agentCtx, agent) => {
             installModelSelection(agentCtx, { current: { provider: previous.provider, model: previous.model, reasoningEffort: previous.effort }, assembled: undefined });
+            if (previous.role === 'reviewer') this.applyReviewerPolicy(agentCtx, agent);
             installWorkerQuestionHandoff(agentCtx, job, () => this.publish(), () => this.sessionJobs.get(previous.sessionId) ?? job);
             this.attachMessageTracking(agentCtx, job);
             agentCtx.on('session/event', (_session, event) => this.trackEvent(previous.sessionId, event));

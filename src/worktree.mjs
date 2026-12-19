@@ -1,0 +1,111 @@
+// Git worktree isolation for a single worker dispatch.
+//
+// A worktree gives one worker its own checkout + branch of a repository, so
+// several writers can run at once without corrupting one tree (the cwd lock
+// only refuses the second writer). Creation is all-or-nothing: any git
+// failure removes the partial directory/branch and throws a readable error.
+
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { randomBytes } from 'node:crypto';
+
+const GIT_TIMEOUT_MS = 60_000;
+
+function git(args, cwd) {
+  return execFileSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    timeout: GIT_TIMEOUT_MS,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+/** Top-level checkout root for cwd, or null when cwd is not in a git work tree. */
+export function repoRootOf(cwd) {
+  try {
+    const root = git(['rev-parse', '--show-toplevel'], cwd);
+    // git prints forward slashes even on Windows; normalise to the platform
+    // form so callers comparing against their own cwd (or path.resolve) match.
+    return root === '' ? null : resolve(root);
+  } catch { return null; }
+}
+
+/** Whether cwd is a git checkout with at least one commit (worktree add needs HEAD). */
+export function hasGitHead(cwd) {
+  try { git(['rev-parse', '--verify', 'HEAD'], cwd); return true; } catch { return false; }
+}
+
+function slug(value) {
+  return String(value ?? '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'worker';
+}
+
+/**
+ * Create a worktree + branch for one dispatch.
+ * @param {{cwd: string, name?: string}} opts
+ * @returns {{path: string, branch: string, base_commit: string, repository_root: string}}
+ */
+export function createWorktree({ cwd, name } = {}) {
+  const root = repoRootOf(cwd);
+  if (!root) throw new Error(`isolation=worktree needs a git checkout: ${cwd} is not inside one`);
+  if (!hasGitHead(root)) throw new Error(`isolation=worktree needs at least one commit: ${root} has no HEAD`);
+  const baseCommit = git(['rev-parse', 'HEAD'], root);
+  const tag = name ? slug(name) : `w-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
+  // One directory per repo under the user's home: always writable, never
+  // pollutes the repository's own status with an untracked worktree.
+  const pool = join(homedir(), '.dsh', 'worktrees', slug(basename(root)));
+  mkdirSync(pool, { recursive: true });
+  let path = join(pool, tag);
+  let suffix = 1;
+  while (existsSync(path)) { path = join(pool, `${tag}-${suffix++}`); }
+  const branch = `dsh/${slug(basename(path))}`;
+  try {
+    git(['worktree', 'add', '-b', branch, path, 'HEAD'], root);
+  } catch (err) {
+    try { rmSync(path, { recursive: true, force: true }); } catch {}
+    try { git(['branch', '-D', branch], root); } catch {}
+    const detail = (err?.stderr ?? err?.message ?? String(err)).toString().trim().slice(0, 400);
+    throw new Error(`could not create worktree for ${root}: ${detail}`);
+  }
+  return { path, branch, base_commit: baseCommit, repository_root: root };
+}
+
+/**
+ * Remove a worktree created by createWorktree (idempotent). The branch is
+ * deleted only when `deleteBranch` is true and it is not checked out.
+ */
+export function removeWorktree({ repository_root, path, branch, deleteBranch = true } = {}) {
+  const root = repository_root ?? (path ? repoRootOf(path) : null);
+  if (!path) throw new Error('removeWorktree needs a path');
+  const out = { path, removed: false, branch_deleted: false };
+  if (root) {
+    try { git(['worktree', 'remove', '--force', path], root); out.removed = true; } catch {}
+    if (!out.removed) { try { rmSync(path, { recursive: true, force: true }); out.removed = true; } catch {} }
+    try { git(['worktree', 'prune'], root); } catch {}
+    if (deleteBranch && branch) {
+      try { git(['branch', '-D', branch], root); out.branch_deleted = true; } catch {}
+    }
+  } else {
+    try { rmSync(path, { recursive: true, force: true }); out.removed = true; } catch {}
+  }
+  return out;
+}
+
+/** List worktrees of the repository containing cwd (porcelain, first column). */
+export function listWorktrees(cwd) {
+  const root = repoRootOf(cwd);
+  if (!root) return [];
+  let text = '';
+  try { text = git(['worktree', 'list', '--porcelain'], root); } catch { return []; }
+  return text.split(/\r?\n\r?\n/).map((block) => {
+    const lines = block.split(/\r?\n/);
+    const entry = {};
+    for (const line of lines) {
+      if (line.startsWith('worktree ')) entry.path = line.slice(9).trim();
+      else if (line.startsWith('HEAD ')) entry.head = line.slice(5).trim();
+      else if (line.startsWith('branch ')) entry.branch = line.slice(7).replace(/^refs\/heads\//, '').trim();
+      else if (line === 'bare') entry.bare = true;
+    }
+    return entry.path ? entry : null;
+  }).filter(Boolean);
+}

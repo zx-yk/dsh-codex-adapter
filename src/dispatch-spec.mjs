@@ -20,7 +20,7 @@
  * @param {boolean} [spec.allowConcurrentCwd] explicit read-only fan-out
  * @param {number} [spec.leaseSeconds] opt-in dispatcher lease
  */
-export function hubSpawnSpec({ task, tier, effort, cwd, source, preset, timeoutSeconds, binding, origin, allowConcurrentCwd, leaseSeconds, budget, idempotencyKey }) {
+export function hubSpawnSpec({ task, tier, effort, cwd, source, preset, timeoutSeconds, binding, origin, allowConcurrentCwd, leaseSeconds, budget, idempotencyKey, role, worktree }) {
   // A config file edited by hand may carry "1800"; accept that, but never
   // undefined/NaN/0 (the bug this builder exists to prevent).
   const seconds = typeof timeoutSeconds === 'number' ? timeoutSeconds : Number(timeoutSeconds);
@@ -41,5 +41,7 @@ export function hubSpawnSpec({ task, tier, effort, cwd, source, preset, timeoutS
     ...(leaseSeconds === undefined ? {} : { lease_seconds: leaseSeconds }),
     ...(budget === undefined ? {} : { budget }),
     ...(idempotencyKey === undefined ? {} : { idempotency_key: idempotencyKey }),
+    ...(role === undefined || role === 'developer' ? {} : { role }),
+    ...(worktree === undefined ? {} : { worktree }),
   };
 }

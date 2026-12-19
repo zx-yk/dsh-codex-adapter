@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.15</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.16</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
 </p>
 
 <p align="center">
@@ -155,6 +155,7 @@ spawn ds-pro 审查 db/migrations 下的迁移并列出风险
 | `dsh_worker_log` | 读取单个任务有界的步骤/工具/文本/回合日志 |
 | `dsh_worker_message` | 给运行中的 worker 追加指令（`steer` / `interrupt` / `queue`），可带 `client_message_id` 去重 |
 | `dsh_worker_diff` | 查看 worker 改了哪些文件（`workspaceChanges` 每轮摘要）；传 `index` 取单个文件的 diff |
+| `dsh_worker_worktree` | 列出仓库的 git worktree，或删除一个隔离派发创建的 worktree/分支 |
 | `dsh_worker_continue` | 在同一个会话里继续一个已结束的 worker |
 | `dsh_worker_cancel` | 取消任务并释放锁 |
 | `dsh_worker_config` | 读取或修改会话级档位/模式/路由/策略 |

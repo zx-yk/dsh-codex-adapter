@@ -44,6 +44,12 @@ Both dispatch tools accept `idempotency_key`. A retry carrying the same key
 returns the original job (`duplicate: true`) instead of starting a second
 writer in the workspace.
 
+## Roles and isolation
+
+- `role: "reviewer"` runs the worker read-only using the host mechanisms: a durable `sandbox/mode` event pins the session to `read-only`, and the write tools (`write`, `edit`, `apply_patch`, `str_replace_editor`) are removed from the model's tool list. The default role is `developer`. The job view carries `role`.
+- `isolation: "worktree"` (hub and standalone) creates a fresh git worktree + branch for the dispatch and runs the worker there instead of in the shared checkout. The result carries `worktree: { path, branch, base_commit, repository_root }`. The worktree is left in place: merge the branch or remove it with `dsh_worker_worktree` (`action: "remove"`). Requires a git checkout with at least one commit.
+- `dsh_worker_worktree` lists the worktrees of a repository (`action: "list"`) or removes one (`action: "remove"`).
+
 ## Workspace change summaries
 
 `dsh_worker_diff` reads the host `workspaceChanges` service: each job view
