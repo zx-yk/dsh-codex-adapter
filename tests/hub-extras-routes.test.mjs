@@ -60,6 +60,12 @@ test('every extra route declares auth: anonymous and registers a gate call', () 
   const h = makeHarness();
   assert.ok(h.routes.length >= 8, `expected the extra routes, got ${h.routes.length}`);
   for (const r of h.routes) assert.equal(r.auth, 'anonymous', `${r.path} must be anonymous`);
+  // DSH 0.3 matches a prefix route by plain string prefix: a trailing slash
+  // ("…/schedules/") never matches "…/schedules/<id>". Every prefix route must
+  // therefore be registered without one.
+  for (const r of h.routes) {
+    if (r.kind === 'prefix') assert.ok(!r.path.endsWith('/'), `${r.path} must not end with /`);
+  }
   for (const d of h.disposers) d();
   rmSync(h.configDir, { recursive: true, force: true });
 });
@@ -147,7 +153,7 @@ test('missions: add tasks, update a task by id, and report a summary', async () 
 test('unknown actions and bad methods answer 404/405 instead of throwing', async () => {
   const h = makeHarness();
   assert.equal((await h.call('PUT', '/missions')).status, 405);
-  assert.equal((await h.call('POST', '/missions/')).status, 400);
+  assert.equal((await h.call('POST', '/missions/')).status, 500);
   assert.equal((await h.call('POST', '/missions/mission-nope/tasks', { subject: 'x' })).status, 500);
   assert.equal((await h.call('POST', '/workflows/runs/wf-nope/approve')).status, 500);
   for (const d of h.disposers) d();

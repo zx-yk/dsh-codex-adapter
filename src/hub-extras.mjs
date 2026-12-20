@@ -1,6 +1,12 @@
-// Extra hub routes for workflows and checkpoints. Kept in a separate module
-// so the main hub file stays readable and these features can be tested in
-// isolation.
+// Extra hub routes for workflows, checkpoints, schedules, missions, memory
+// and hooks. Kept in a separate module so the main hub file stays readable.
+//
+// DSH 0.3's webServer matches a prefix route by plain string prefix; a route
+// registered with a trailing slash ("/schedules/") does NOT match
+// "/schedules/<id>" there (an earlier revision did exactly that, so DELETE
+// and item actions answered 405 on a live host). Every collection route below
+// is therefore registered WITHOUT a trailing slash and parses its own suffix,
+// mirroring the main hub's /jobs route.
 
 import { join } from 'node:path';
 import { homedir } from 'node:os';
@@ -50,9 +56,9 @@ export function buildWorkflowStore(hub, { file } = {}) {
 }
 
 /**
- * Register the workflow + checkpoint routes on a webServer. Returns a list of
- * disposers. The caller supplies the shared auth gate and JSON helpers so the
- * exact same loopback/token policy applies to every route.
+ * Register the extra routes on a webServer and return a list of disposers.
+ * The caller supplies the shared auth gate and JSON helpers so the exact same
+ * loopback/token policy applies to every route.
  */
 export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRejectionFor, sendJson, readBody, disposers, configDir = CONFIG_DIR, tickMs = 30_000 }) {
   const workflowFile = join(configDir, 'workflows.json');
@@ -93,20 +99,33 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
       },
     }));
   };
+  // Prefix route without a trailing slash. The handler receives the decoded
+  // path segments after the registered prefix (empty array for the collection).
+  const prefix = (path, handler) => {
+    disposers.push(webServer.register({
+      kind: 'prefix', path: `${ROUTE_BASE}${path}`,
+      auth: 'anonymous',
+      handler: async (req, res) => {
+        if (gate(req, res)) return;
+        const url = new URL(req.url, 'http://localhost');
+        const suffix = url.pathname.slice(`${ROUTE_BASE}${path}`.length);
+        if (suffix !== '' && !suffix.startsWith('/')) return sendJson(res, 404, { ok: false, error: 'not found' });
+        const parts = suffix.split('/').filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
+        try { await handler(req, res, parts, url); }
+        catch (err) { sendJson(res, 500, { ok: false, error: err?.message ?? String(err) }); }
+      },
+    }));
+  };
 
   // ---- workflows -------------------------------------------------------
-  route('/workflows/templates', async (req, res) => {
-    if (req.method === 'GET') return sendJson(res, 200, { ok: true, templates: store.listTemplates() });
-    if (req.method === 'POST') {
-      const body = await readBody(req);
-      return sendJson(res, 200, { ok: true, template: store.saveTemplate(body) });
+  prefix('/workflows/templates', async (req, res, parts) => {
+    if (parts.length === 0) {
+      if (req.method === 'GET') return sendJson(res, 200, { ok: true, templates: store.listTemplates() });
+      if (req.method === 'POST') { const body = await readBody(req); return sendJson(res, 200, { ok: true, template: store.saveTemplate(body) }); }
+      return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
     }
-    return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
-  });
-  route('/workflows/templates/', async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
-    const id = decodeURIComponent(url.pathname.slice(`${ROUTE_BASE}/workflows/templates/`.length));
-    if (!id) return sendJson(res, 400, { ok: false, error: 'template id required' });
+    if (parts.length !== 1) return sendJson(res, 404, { ok: false, error: 'not found' });
+    const id = parts[0];
     if (req.method === 'GET') {
       const t = store.getTemplate(id);
       return t ? sendJson(res, 200, { ok: true, template: t }) : sendJson(res, 404, { ok: false, error: 'no such template' });
@@ -116,67 +135,58 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
       return deleted ? sendJson(res, 200, { ok: true, deleted: true }) : sendJson(res, 404, { ok: false, error: 'no such template' });
     }
     return sendJson(res, 405, { ok: false, error: 'GET or DELETE only' });
-  }, 'prefix');
+  });
   route('/workflows/plan', async (req, res) => {
     if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' });
     const body = await readBody(req);
     return sendJson(res, 200, { ok: true, plan: store.planRun(body.template_id ?? body.templateId, body.args ?? {}) });
   });
-  route('/workflows/runs', async (req, res) => {
-    if (req.method === 'GET') return sendJson(res, 200, { ok: true, runs: store.listRuns() });
-    if (req.method === 'POST') {
-      const body = await readBody(req);
-      const run = await store.startRun(body.template_id ?? body.templateId, { args: body.args ?? {}, approved: body.approved === true });
-      return sendJson(res, 200, { ok: true, run });
+  prefix('/workflows/runs', async (req, res, parts) => {
+    if (parts.length === 0) {
+      if (req.method === 'GET') return sendJson(res, 200, { ok: true, runs: store.listRuns() });
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        const run = await store.startRun(body.template_id ?? body.templateId, { args: body.args ?? {}, approved: body.approved === true });
+        return sendJson(res, 200, { ok: true, run });
+      }
+      return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
     }
-    return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
-  });
-  route('/workflows/runs/', async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
-    const rest = url.pathname.slice(`${ROUTE_BASE}/workflows/runs/`.length).split('/').filter(Boolean);
-    const id = decodeURIComponent(rest[0] ?? '');
-    const action = rest[1] ?? '';
-    if (!id) return sendJson(res, 400, { ok: false, error: 'run id required' });
+    if (parts.length > 2) return sendJson(res, 404, { ok: false, error: 'not found' });
+    const id = parts[0];
+    const action = parts[1] ?? '';
     if (!action && req.method === 'GET') {
       const run = store.getRun(id);
       return run ? sendJson(res, 200, { ok: true, run }) : sendJson(res, 404, { ok: false, error: 'no such run' });
     }
     if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' });
-    if (action === 'approve') {
-      const run = await store.approveRun(id);
-      return sendJson(res, 200, { ok: true, run });
-    }
-    if (action === 'resume') {
-      const run = await store.resumeRun(id);
-      return sendJson(res, 200, { ok: true, run });
-    }
-    if (action === 'cancel') {
-      const run = await store.cancelRun(id);
-      return sendJson(res, 200, { ok: true, run });
-    }
+    if (action === 'approve') { const run = await store.approveRun(id); return sendJson(res, 200, { ok: true, run }); }
+    if (action === 'resume') { const run = await store.resumeRun(id); return sendJson(res, 200, { ok: true, run }); }
+    if (action === 'cancel') { const run = await store.cancelRun(id); return sendJson(res, 200, { ok: true, run }); }
     return sendJson(res, 404, { ok: false, error: 'unknown workflow run action' });
-  }, 'prefix');
+  });
 
   // ---- checkpoints -----------------------------------------------------
-  route('/checkpoints', async (req, res) => {
-    if (req.method === 'GET') {
-      const url = new URL(req.url, 'http://localhost');
-      const cwd = url.searchParams.get('cwd') || undefined;
-      return sendJson(res, 200, { ok: true, checkpoints: listCheckpoints({ dir: checkpointDir, ...(cwd ? { cwd } : {}) }) });
+  prefix('/checkpoints', async (req, res, parts, url) => {
+    if (parts.length === 0) {
+      if (req.method === 'GET') {
+        const cwd = url.searchParams.get('cwd') || undefined;
+        return sendJson(res, 200, { ok: true, checkpoints: listCheckpoints({ dir: checkpointDir, ...(cwd ? { cwd } : {}) }) });
+      }
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        const record = createCheckpoint({ cwd: body.cwd ?? process.cwd(), ...(body.job_id ? { jobId: body.job_id } : {}), dir: checkpointDir });
+        return sendJson(res, 200, { ok: true, checkpoint: record });
+      }
+      return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
     }
-    if (req.method === 'POST') {
+    if (parts.length === 1 && parts[0] === 'cleanup' && req.method === 'POST') {
       const body = await readBody(req);
-      const record = createCheckpoint({ cwd: body.cwd ?? process.cwd(), ...(body.job_id ? { jobId: body.job_id } : {}), dir: checkpointDir });
-      return sendJson(res, 200, { ok: true, checkpoint: record });
+      const r = cleanupOldCheckpoints({ dir: checkpointDir, maxAgeDays: body.max_age_days, max: body.max });
+      return sendJson(res, 200, { ok: true, ...r });
     }
-    return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
-  });
-  route('/checkpoints/', async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
-    const rest = url.pathname.slice(`${ROUTE_BASE}/checkpoints/`.length).split('/').filter(Boolean);
-    const id = decodeURIComponent(rest[0] ?? '');
-    const action = rest[1] ?? '';
-    if (!id) return sendJson(res, 400, { ok: false, error: 'checkpoint id required' });
+    if (parts.length > 2) return sendJson(res, 404, { ok: false, error: 'not found' });
+    const id = parts[0];
+    const action = parts[1] ?? '';
     if (!action && req.method === 'GET') {
       const c = getCheckpoint(id, { dir: checkpointDir });
       return c ? sendJson(res, 200, { ok: true, checkpoint: c }) : sendJson(res, 404, { ok: false, error: 'no such checkpoint' });
@@ -196,24 +206,25 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
       return sendJson(res, 200, { ok: true, ...r });
     }
     return sendJson(res, 404, { ok: false, error: 'unknown checkpoint action' });
-  }, 'prefix');
-
+  });
 
   // ---- schedules -------------------------------------------------------
-  route('/schedules', async (req, res) => {
-    if (req.method === 'GET') return sendJson(res, 200, { ok: true, schedules: scheduleStore.list() });
-    if (req.method === 'POST') {
-      const body = await readBody(req);
-      return sendJson(res, 200, { ok: true, schedule: scheduleStore.save(body) });
+  prefix('/schedules', async (req, res, parts) => {
+    if (parts.length === 0) {
+      if (req.method === 'GET') return sendJson(res, 200, { ok: true, schedules: scheduleStore.list() });
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 200, { ok: true, schedule: scheduleStore.save(body) });
+      }
+      return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
     }
-    return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
-  });
-  route('/schedules/', async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
-    const rest = url.pathname.slice(`${ROUTE_BASE}/schedules/`.length).split('/').filter(Boolean);
-    const id = decodeURIComponent(rest[0] ?? '');
-    const action = rest[1] ?? '';
-    if (!id) return sendJson(res, 400, { ok: false, error: 'schedule id required' });
+    if (parts.length === 1 && parts[0] === 'tick' && req.method === 'POST') {
+      const dispatched = await scheduleStore.tick(Date.now());
+      return sendJson(res, 200, { ok: true, dispatched });
+    }
+    if (parts.length > 2) return sendJson(res, 404, { ok: false, error: 'not found' });
+    const id = parts[0];
+    const action = parts[1] ?? '';
     if (!action && req.method === 'GET') {
       const s = scheduleStore.get(id);
       return s ? sendJson(res, 200, { ok: true, schedule: s }) : sendJson(res, 404, { ok: false, error: 'no such schedule' });
@@ -235,8 +246,7 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
       return sendJson(res, 200, { ok: true, dispatched });
     }
     return sendJson(res, 404, { ok: false, error: 'unknown schedule action' });
-  }, 'prefix');
-
+  });
 
   // The hub watchdog ticks every 30s; schedules piggyback on a light timer
   // so due schedules dispatch without a separate event loop in the store.
@@ -249,20 +259,18 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
   disposers.push(() => clearInterval(tickTimer));
 
   // ---- missions --------------------------------------------------------
-  route('/missions', async (req, res) => {
-    if (req.method === 'GET') return sendJson(res, 200, { ok: true, missions: missionStore.listMissions() });
-    if (req.method === 'POST') {
-      const body = await readBody(req);
-      return sendJson(res, 200, { ok: true, mission: missionStore.saveMission(body) });
+  prefix('/missions', async (req, res, parts) => {
+    if (parts.length === 0) {
+      if (req.method === 'GET') return sendJson(res, 200, { ok: true, missions: missionStore.listMissions() });
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 200, { ok: true, mission: missionStore.saveMission(body) });
+      }
+      return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
     }
-    return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
-  });
-  route('/missions/', async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
-    const rest = url.pathname.slice(`${ROUTE_BASE}/missions/`.length).split('/').filter(Boolean);
-    const id = decodeURIComponent(rest[0] ?? '');
-    const action = rest[1] ?? '';
-    if (!id) return sendJson(res, 400, { ok: false, error: 'mission id required' });
+    if (parts.length > 3) return sendJson(res, 404, { ok: false, error: 'not found' });
+    const id = parts[0];
+    const action = parts[1] ?? '';
     if (!action && req.method === 'GET') {
       const m = missionStore.getMission(id);
       return m ? sendJson(res, 200, { ok: true, mission: m, summary: missionStore.summary(id) }) : sendJson(res, 404, { ok: false, error: 'no such mission' });
@@ -272,9 +280,9 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
     }
     // Update one task: POST /missions/<id>/tasks/<taskId>. Checked before the
     // add branch so the path with a task id never falls into addTask.
-    if (req.method === 'POST' && action === 'tasks' && rest[2]) {
+    if (req.method === 'POST' && action === 'tasks' && parts[2]) {
       const body = await readBody(req);
-      const task = missionStore.updateTask(id, decodeURIComponent(rest[2]), body);
+      const task = missionStore.updateTask(id, parts[2], body);
       return sendJson(res, 200, { ok: true, task });
     }
     if (req.method === 'POST' && action === 'tasks') {
@@ -286,28 +294,25 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
       return s ? sendJson(res, 200, { ok: true, summary: s }) : sendJson(res, 404, { ok: false, error: 'no such mission' });
     }
     return sendJson(res, 404, { ok: false, error: 'unknown mission action' });
-  }, 'prefix');
-
+  });
 
   // ---- memory and skills ------------------------------------------------
-  route('/memory', async (req, res) => {
-    if (req.method === 'GET') {
-      const url = new URL(req.url, 'http://localhost');
-      const q = url.searchParams.get('q');
-      const kind = url.searchParams.get('kind') || undefined;
-      const entries = q ? memoryStore.search(q, { kind }) : memoryStore.list({ kind });
-      return sendJson(res, 200, { ok: true, entries });
+  prefix('/memory', async (req, res, parts, url) => {
+    if (parts.length === 0) {
+      if (req.method === 'GET') {
+        const q = url.searchParams.get('q');
+        const kind = url.searchParams.get('kind') || undefined;
+        const entries = q ? memoryStore.search(q, { kind }) : memoryStore.list({ kind });
+        return sendJson(res, 200, { ok: true, entries });
+      }
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 200, { ok: true, entry: memoryStore.save(body) });
+      }
+      return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
     }
-    if (req.method === 'POST') {
-      const body = await readBody(req);
-      return sendJson(res, 200, { ok: true, entry: memoryStore.save(body) });
-    }
-    return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
-  });
-  route('/memory/', async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
-    const id = decodeURIComponent(url.pathname.slice(`${ROUTE_BASE}/memory/`.length).replace(/\/$/, ''));
-    if (!id) return sendJson(res, 400, { ok: false, error: 'memory id required' });
+    if (parts.length !== 1) return sendJson(res, 404, { ok: false, error: 'not found' });
+    const id = parts[0];
     if (req.method === 'GET') {
       const e = memoryStore.get(id);
       return e ? sendJson(res, 200, { ok: true, entry: e }) : sendJson(res, 404, { ok: false, error: 'no such entry' });
@@ -316,23 +321,21 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
       return memoryStore.remove(id) ? sendJson(res, 200, { ok: true, removed: true }) : sendJson(res, 404, { ok: false, error: 'no such entry' });
     }
     return sendJson(res, 405, { ok: false, error: 'GET or DELETE only' });
-  }, 'prefix');
+  });
 
   // ---- hooks ------------------------------------------------------------
-  route('/hooks', async (req, res) => {
-    if (req.method === 'GET') return sendJson(res, 200, { ok: true, hooks: hookStore.list() });
-    if (req.method === 'POST') {
-      const body = await readBody(req);
-      return sendJson(res, 200, { ok: true, hook: hookStore.save(body) });
+  prefix('/hooks', async (req, res, parts) => {
+    if (parts.length === 0) {
+      if (req.method === 'GET') return sendJson(res, 200, { ok: true, hooks: hookStore.list() });
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 200, { ok: true, hook: hookStore.save(body) });
+      }
+      return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
     }
-    return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
-  });
-  route('/hooks/', async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
-    const rest = url.pathname.slice(`${ROUTE_BASE}/hooks/`.length).split('/').filter(Boolean);
-    const id = decodeURIComponent(rest[0] ?? '');
-    const action = rest[1] ?? '';
-    if (!id) return sendJson(res, 400, { ok: false, error: 'hook id required' });
+    if (parts.length > 2) return sendJson(res, 404, { ok: false, error: 'not found' });
+    const id = parts[0];
+    const action = parts[1] ?? '';
     if (!action && req.method === 'GET') {
       const h = hookStore.get(id);
       return h ? sendJson(res, 200, { ok: true, hook: h }) : sendJson(res, 404, { ok: false, error: 'no such hook' });
@@ -349,7 +352,7 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
       return h ? sendJson(res, 200, { ok: true, hook: h }) : sendJson(res, 404, { ok: false, error: 'no such hook' });
     }
     return sendJson(res, 404, { ok: false, error: 'unknown hook action' });
-  }, 'prefix');
+  });
 
   // Fire matching hooks when a job settles. Best-effort: a failing hook must
   // never break the job lifecycle.
