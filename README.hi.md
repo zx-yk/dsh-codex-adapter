@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; वर्तमान प्लगइन रिलीज: <code data-adapter-version>0.2.20</code> &middot; DSH <code>0.2.2-rc.1+</code> के साथ परीक्षित</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; वर्तमान प्लगइन रिलीज: <code data-adapter-version>0.2.21</code> &middot; DSH <code>0.2.2-rc.1+</code> के साथ परीक्षित</sub>
 </p>
 
 <p align="center">
@@ -353,6 +353,12 @@ node src/install/cli.mjs grok
 | `dsh_schedule_delete` | शेड्यूल हटाएँ |
 | `dsh_schedule_toggle` | शेड्यूल सक्षम/अक्षम करें |
 | `dsh_schedule_tick` | अभी देय शेड्यूल चलाएँ |
+| `dsh_mission_save` | Create or update a mission task board |
+| `dsh_mission_list` | List missions |
+| `dsh_mission_get` | Get one mission with its tasks and progress summary |
+| `dsh_mission_add_task` | Add a task to a mission (optional dependencies) |
+| `dsh_mission_update_task` | Update a task status, link a job id, or append a note |
+| `dsh_mission_remove` | Delete a mission and its tasks |
 | `dsh_worker_status` | सभी job की रीयल-टाइम प्रगति (turn/step/current tool/token) + cwd advisory locks |
 | `dsh_worker_result` | परिणाम प्राप्त करें, `wait_seconds` निर्दिष्ट कर सकता है प्रतीक्षा करने के लिए |
 | `dsh_worker_cancel` | निर्दिष्ट job को रद्द करें, इसकी रनटाइम प्रक्रिया समाप्त करें |

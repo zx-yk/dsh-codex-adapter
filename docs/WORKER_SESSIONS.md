@@ -37,6 +37,12 @@ surface lets an orchestrator follow, steer, continue and inspect that session.
 | `dsh_checkpoint_restore` | Roll the repo back to a checkpoint |
 | `dsh_checkpoint_remove` | Remove a checkpoint and its pinned ref |
 | `dsh_checkpoint_cleanup` | Prune old checkpoints by age and count |
+| `dsh_mission_save` | Create or update a durable mission task board |
+| `dsh_mission_list` | List missions |
+| `dsh_mission_get` | Read a mission with its tasks and progress summary |
+| `dsh_mission_add_task` | Add a task to a mission (optional dependencies) |
+| `dsh_mission_update_task` | Update a task status, link a job id, or append a note |
+| `dsh_mission_remove` | Delete a mission and its tasks |
 
 ## Message delivery ledger and queue mode
 
@@ -54,7 +60,8 @@ delivers nothing. `mode` is one of:
 ## Budget caps
 
 `dsh_run_worker` and `dsh_spawn_worker` accept an optional `budget` object:
-`{tokens, tool_calls, max_steps}`. A running job that crosses any cap is failed
+`{tokens, tool_calls, max_steps, usd}`. `usd` is checked against the configurable
+`cost_prices` table (unpriced routes never trip it). A running job that crosses any cap is failed
 with `failure_kind: "budget"` and its runtime is disposed; the hub checks on
 every session event and in the 30s watchdog sweep. Omitted caps are unlimited,
 so existing behaviour is unchanged.

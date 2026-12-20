@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { createWorkflowStore } from './workflows.mjs';
 import { createCheckpoint, restoreCheckpoint, listCheckpoints, getCheckpoint, removeCheckpoint, cleanupOldCheckpoints } from './checkpoints.mjs';
 import { createScheduleStore } from './schedules.mjs';
+import { createMissionStore } from './missions.mjs';
 
 const CONFIG_DIR = join(homedir(), '.config', 'dsh-adapter');
 
@@ -70,6 +71,7 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
       origin_depth: 1,
     }),
   });
+  const missionStore = createMissionStore({ file: join(CONFIG_DIR, 'missions.json') });
   const gate = (req, res) => {
     const rejection = requestRejectionFor(ctx, req);
     if (rejection !== undefined) { sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' }); return true; }
@@ -242,5 +244,43 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
   tickTimer.unref?.();
   disposers.push(() => clearInterval(tickTimer));
 
-  return { disposers, store, checkpointDir, scheduleStore };
+  // ---- missions --------------------------------------------------------
+  route('/missions', async (req, res) => {
+    if (req.method === 'GET') return sendJson(res, 200, { ok: true, missions: missionStore.listMissions() });
+    if (req.method === 'POST') {
+      const body = await readBody(req);
+      return sendJson(res, 200, { ok: true, mission: missionStore.saveMission(body) });
+    }
+    return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
+  });
+  route('/missions/', async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const rest = url.pathname.slice(`${ROUTE_BASE}/missions/`.length).split('/').filter(Boolean);
+    const id = decodeURIComponent(rest[0] ?? '');
+    const action = rest[1] ?? '';
+    if (!id) return sendJson(res, 400, { ok: false, error: 'mission id required' });
+    if (!action && req.method === 'GET') {
+      const m = missionStore.getMission(id);
+      return m ? sendJson(res, 200, { ok: true, mission: m, summary: missionStore.summary(id) }) : sendJson(res, 404, { ok: false, error: 'no such mission' });
+    }
+    if (!action && req.method === 'DELETE') {
+      return missionStore.removeMission(id) ? sendJson(res, 200, { ok: true, removed: true }) : sendJson(res, 404, { ok: false, error: 'no such mission' });
+    }
+    if (req.method === 'POST' && action === 'tasks') {
+      const body = await readBody(req);
+      return sendJson(res, 200, { ok: true, task: missionStore.addTask(id, body) });
+    }
+    if (req.method === 'POST' && action === 'tasks' && rest[2]) {
+      const body = await readBody(req);
+      const task = missionStore.updateTask(id, decodeURIComponent(rest[2]), body);
+      return sendJson(res, 200, { ok: true, task });
+    }
+    if (req.method === 'POST' && action === 'summary') {
+      const s = missionStore.summary(id);
+      return s ? sendJson(res, 200, { ok: true, summary: s }) : sendJson(res, 404, { ok: false, error: 'no such mission' });
+    }
+    return sendJson(res, 404, { ok: false, error: 'unknown mission action' });
+  }, 'prefix');
+
+  return { disposers, store, checkpointDir, scheduleStore, missionStore };
 }

@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Phiên bản plugin hiện tại: <code data-adapter-version>0.2.20</code> &middot; Đã kiểm thử với DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Phiên bản plugin hiện tại: <code data-adapter-version>0.2.21</code> &middot; Đã kiểm thử với DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -353,6 +353,12 @@ Gỡ cài đặt: `node src/install/cli.mjs uninstall-grok`
 | `dsh_schedule_delete` | Xóa lịch |
 | `dsh_schedule_toggle` | Bật/tắt lịch |
 | `dsh_schedule_tick` | Chạy ngay các lịch đến hạn |
+| `dsh_mission_save` | Create or update a mission task board |
+| `dsh_mission_list` | List missions |
+| `dsh_mission_get` | Get one mission with its tasks and progress summary |
+| `dsh_mission_add_task` | Add a task to a mission (optional dependencies) |
+| `dsh_mission_update_task` | Update a task status, link a job id, or append a note |
+| `dsh_mission_remove` | Delete a mission and its tasks |
 | `dsh_worker_status` | Tiến trình thời gian thực của mọi job (turn/bước/công cụ hiện tại/token) + cwd advisory locks |
 | `dsh_worker_result` | Lấy kết quả, có thể chỉ định `wait_seconds` để chờ |
 | `dsh_worker_cancel` | Hủy job được chỉ định, chấm dứt process runtime của nó |

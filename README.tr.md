@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Geçerli eklenti sürümü: <code data-adapter-version>0.2.20</code> &middot; DSH <code>0.2.2-rc.1+</code> ile test edildi</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Geçerli eklenti sürümü: <code data-adapter-version>0.2.21</code> &middot; DSH <code>0.2.2-rc.1+</code> ile test edildi</sub>
 </p>
 
 <p align="center">
@@ -353,6 +353,12 @@ Kaldırma: `node src/install/cli.mjs uninstall-grok`
 | `dsh_schedule_delete` | Zamanlamayı sil |
 | `dsh_schedule_toggle` | Zamanlamayı etkinleştir/devre dışı bırak |
 | `dsh_schedule_tick` | Vadesi gelen zamanlamaları şimdi çalıştır |
+| `dsh_mission_save` | Create or update a mission task board |
+| `dsh_mission_list` | List missions |
+| `dsh_mission_get` | Get one mission with its tasks and progress summary |
+| `dsh_mission_add_task` | Add a task to a mission (optional dependencies) |
+| `dsh_mission_update_task` | Update a task status, link a job id, or append a note |
+| `dsh_mission_remove` | Delete a mission and its tasks |
 | `dsh_worker_status` | Tüm işlerin gerçek zamanlı ilerlemesi (turn/step/geçerli araç/token) + cwd advisory lock'ları |
 | `dsh_worker_result` | Sonucu getirir, beklemek için `wait_seconds` belirtilebilir |
 | `dsh_worker_cancel` | Belirtilen işi iptal eder, runtime sürecini sonlandırır |

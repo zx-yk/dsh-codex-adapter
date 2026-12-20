@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 현재 plugin 릴리스: <code data-adapter-version>0.2.20</code> &middot; DSH <code>0.2.2-rc.1+</code>에서 테스트됨</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 현재 plugin 릴리스: <code data-adapter-version>0.2.21</code> &middot; DSH <code>0.2.2-rc.1+</code>에서 테스트됨</sub>
 </p>
 
 <p align="center">
@@ -353,6 +353,12 @@ node src/install/cli.mjs grok
 | `dsh_schedule_delete` | 일정 삭제 |
 | `dsh_schedule_toggle` | 일정 활성/비활성 |
 | `dsh_schedule_tick` | 지금 만기된 일정 실행 |
+| `dsh_mission_save` | Create or update a mission task board |
+| `dsh_mission_list` | List missions |
+| `dsh_mission_get` | Get one mission with its tasks and progress summary |
+| `dsh_mission_add_task` | Add a task to a mission (optional dependencies) |
+| `dsh_mission_update_task` | Update a task status, link a job id, or append a note |
+| `dsh_mission_remove` | Delete a mission and its tasks |
 | `dsh_worker_status` | 모든 job의 실시간 progress 조회(turn/step/현재 tool/token) + cwd advisory lock |
 | `dsh_worker_result` | 결과 가져오기, `wait_seconds` 지정 가능 |
 | `dsh_worker_cancel` | 지정한 job 취소 및 해당 runtime process 종료 |

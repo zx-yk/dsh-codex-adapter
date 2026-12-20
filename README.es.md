@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Versión actual del plugin: <code data-adapter-version>0.2.20</code> &middot; Probado con DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Versión actual del plugin: <code data-adapter-version>0.2.21</code> &middot; Probado con DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -353,6 +353,12 @@ Desinstalar: `node src/install/cli.mjs uninstall-grok`
 | `dsh_schedule_delete` | Eliminar un horario |
 | `dsh_schedule_toggle` | Activar/desactivar un horario |
 | `dsh_schedule_tick` | Ejecutar ahora los horarios vencidos |
+| `dsh_mission_save` | Create or update a mission task board |
+| `dsh_mission_list` | List missions |
+| `dsh_mission_get` | Get one mission with its tasks and progress summary |
+| `dsh_mission_add_task` | Add a task to a mission (optional dependencies) |
+| `dsh_mission_update_task` | Update a task status, link a job id, or append a note |
+| `dsh_mission_remove` | Delete a mission and its tasks |
 | `dsh_worker_status` | Progreso en tiempo real de todos los jobs (turn/step/herramienta actual/token) + bloqueos consultivos de cwd |
 | `dsh_worker_result` | Recupera el resultado; se puede especificar `wait_seconds` para esperar |
 | `dsh_worker_cancel` | Cancela el job indicado y termina su proceso runtime |

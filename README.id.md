@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Rilis plugin saat ini: <code data-adapter-version>0.2.20</code> &middot; Diuji dengan DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Rilis plugin saat ini: <code data-adapter-version>0.2.21</code> &middot; Diuji dengan DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -353,6 +353,12 @@ Uninstall: `node src/install/cli.mjs uninstall-grok`
 | `dsh_schedule_delete` | Hapus jadwal |
 | `dsh_schedule_toggle` | Aktifkan/nonaktifkan jadwal |
 | `dsh_schedule_tick` | Jalankan jadwal yang jatuh tempo sekarang |
+| `dsh_mission_save` | Create or update a mission task board |
+| `dsh_mission_list` | List missions |
+| `dsh_mission_get` | Get one mission with its tasks and progress summary |
+| `dsh_mission_add_task` | Add a task to a mission (optional dependencies) |
+| `dsh_mission_update_task` | Update a task status, link a job id, or append a note |
+| `dsh_mission_remove` | Delete a mission and its tasks |
 | `dsh_worker_status` | Progres waktu nyata semua job (turn/langkah/tool saat ini/token) + advisory lock cwd |
 | `dsh_worker_result` | Ambil hasil, dapat menentukan `wait_seconds` untuk menunggu |
 | `dsh_worker_cancel` | Batalkan job tertentu, hentikan proses runtime-nya |

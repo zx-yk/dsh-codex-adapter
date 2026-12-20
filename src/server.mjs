@@ -16,13 +16,13 @@ import { detectOrchestrator } from './process-info.mjs';
 import { prepareSandboxTemp } from './sandbox-temp.mjs';
 import { readHistory, historyStats } from './history.mjs';
 import { roleProblem, cliOptionProblem } from './dispatch-policy.mjs';
-import { dispatchFailure, classifyHubError } from './resilience.mjs';
+import { dispatchFailure, classifyHubError, createIdempotencyCache } from './resilience.mjs';
 
 // A custom TEMP without inheritable FullControl breaks every sandboxed command;
 // switch to the plugin's own directory before any dispatch.
 const sandboxTemp = prepareSandboxTemp();
 
-const server = new McpServer({ name: 'dsh-adapter', version: '0.2.20' });
+const server = new McpServer({ name: 'dsh-adapter', version: '0.2.21' });
 
 const tierSchema = z.enum(['flash', 'pro']).optional().describe('Worker model tier. flash = mechanical, well-scoped work (single-file edits, lookups, formatting); pro = multi-file changes, debugging, design judgment. Omit to use the session default. Ignored when worker= is set.');
 const effortSchema = z.enum(['off', 'high', 'max']).optional().describe('Reasoning effort for the worker. Omit to use the session default. With worker= it only applies when passed explicitly and the profile supports it (agy maps to low/medium/high).');
@@ -195,8 +195,19 @@ function originRefusal(res) {
  * The hub is the authority (spawn() dedupes synchronously); this lookup just
  * answers early, before the lock is attempted.
  */
+const localIdempotency = createIdempotencyCache();
+
 async function findIdempotentJob(key) {
   if (typeof key !== 'string' || key.trim() === '') return undefined;
+  // Standalone/CLI dispatches have no hub registry; the local cache answers
+  // first so a retry with the same key resolves to the original job even
+  // when the hub is unreachable.
+  const cached = localIdempotency.get(key);
+  if (cached !== undefined) {
+    const local = getJob(cached);
+    if (local) return jobView(local, { withResult: true });
+    localIdempotency.delete(key);
+  }
   try {
     const jobs = await hub.list();
     return Array.isArray(jobs) ? jobs.find((j) => j?.idempotency_key === key) : undefined;
@@ -336,6 +347,7 @@ server.registerTool('dsh_run_worker', {
     let job;
     try {
       job = await startCliJob({ worker, task, cwd: workDir, timeoutMs: timeout * 1000, source: ORCHESTRATOR, effort, origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd });
+      localIdempotency.set(idempotency_key, job.id);
     } catch (err) {
       if (err instanceof CwdLockError) return text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder });
       throw err;
@@ -434,6 +446,7 @@ server.registerTool('dsh_run_worker', {
     let job;
     try {
       job = await startJob({ task, tier: t, effort: e, cwd: dispatchCwd, timeoutMs: timeout * 1000, source: ORCHESTRATOR, origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd, budget, ...bindingForTier(t) });
+      localIdempotency.set(idempotency_key, job.id);
       anyRunStarted = true;
     } catch (err) {
       if (err instanceof CwdLockError) { dropWorktree(); return { refusal: text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder }) }; }
@@ -595,6 +608,7 @@ server.registerTool('dsh_spawn_worker', {
     if (!origin.ok) return originRefusal(origin);
     try {
       const job = await startCliJob({ worker, task, cwd: workDir, timeoutMs: timeout * 1000, source: ORCHESTRATOR, effort, origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd });
+      localIdempotency.set(idempotency_key, job.id);
       return text(jobView(job));
     } catch (err) {
       if (err instanceof CwdLockError) return text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder });
@@ -654,6 +668,7 @@ server.registerTool('dsh_spawn_worker', {
   if (!origin.ok) { dropWorktree(); return originRefusal(origin); }
   try {
     const job = await startJob({ task, tier: t, effort: e, cwd: dispatchCwd, timeoutMs: timeout * 1000, source: ORCHESTRATOR, origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd, budget, ...bindingForTier(t) });
+    localIdempotency.set(idempotency_key, job.id);
     return text({ ...jobView(job), ...(isolated.worktree === undefined ? {} : { worktree: isolated.worktree }) });
   } catch (err) {
     if (err instanceof CwdLockError) { dropWorktree(); return text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder }); }
@@ -1150,4 +1165,91 @@ server.registerTool('dsh_schedule_tick', {
   catch (err) { return text({ error: err?.message ?? String(err) }); }
 });
 
+
+// ---------------------------------------------------------------------------
+// Mission task board (durable orchestrator task tracking)
+// ---------------------------------------------------------------------------
+
+server.registerTool('dsh_mission_save', {
+  title: 'Save a mission',
+  description: 'Create or update a durable mission: a titled container for orchestrator tasks tracked across worker dispatches. Requires the hub.',
+  inputSchema: {
+    mission_id: z.string().optional(),
+    title: z.string(),
+    description: z.string().optional(),
+  },
+}, async ({ mission_id, title, description }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.missionSave({ ...(mission_id ? { id: mission_id } : {}), title, description })); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_mission_list', {
+  title: 'List missions',
+  description: 'List all durable missions. Requires the hub.',
+  inputSchema: {},
+}, async () => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.missionList()); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_mission_get', {
+  title: 'Get a mission',
+  description: 'Get one mission with its tasks and progress summary (counts by status, ready tasks). Requires the hub.',
+  inputSchema: { mission_id: z.string() },
+}, async ({ mission_id }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.missionGet(mission_id)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_mission_add_task', {
+  title: 'Add a mission task',
+  description: 'Add a task to a mission. Tasks may depend on other task ids; a task is ready when all dependencies are done. Requires the hub.',
+  inputSchema: {
+    mission_id: z.string(),
+    subject: z.string(),
+    description: z.string().optional(),
+    depends_on: z.array(z.string()).optional(),
+  },
+}, async ({ mission_id, subject, description, depends_on }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.missionAddTask(mission_id, { subject, description, depends_on })); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_mission_update_task', {
+  title: 'Update a mission task',
+  description: 'Update a task status (pending/in_progress/blocked/done/cancelled), link a worker job id, or append a note. Requires the hub.',
+  inputSchema: {
+    mission_id: z.string(),
+    task_id: z.string(),
+    status: z.enum(['pending', 'in_progress', 'blocked', 'done', 'cancelled']).optional(),
+    subject: z.string().optional(),
+    description: z.string().optional(),
+    job_id: z.string().optional(),
+    note: z.string().optional(),
+  },
+}, async ({ mission_id, task_id, status, subject, description, job_id, note }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  const patch = {};
+  if (status !== undefined) patch.status = status;
+  if (subject !== undefined) patch.subject = subject;
+  if (description !== undefined) patch.description = description;
+  if (job_id !== undefined) patch.job_id = job_id;
+  if (note !== undefined) patch.note = note;
+  try { return text(await hub.missionUpdateTask(mission_id, task_id, patch)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_mission_remove', {
+  title: 'Remove a mission',
+  description: 'Delete a mission and its tasks. Requires the hub.',
+  inputSchema: { mission_id: z.string() },
+}, async ({ mission_id }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.missionRemove(mission_id)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
 await server.connect(new StdioServerTransport());

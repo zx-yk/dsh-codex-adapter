@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.20</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.21</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
 </p>
 
 <p align="center">
@@ -181,19 +181,12 @@ spawn ds-pro 审查 db/migrations 下的迁移并列出风险
 | `dsh_schedule_toggle` | 启用或停用定时派发计划 |
 | `dsh_schedule_tick` | 立即执行到期的定时派发 |
 | `describe_image` / `generate_image` | 通过配置的桥接做视觉与生图 |
-| `dsh_workflow_save` | 保存可复用工作流模板（步骤 DAG，支持参数替换与审批门） |
-| `dsh_workflow_list` | 列出工作流模板与运行记录 |
-| `dsh_workflow_plan` | 预览模板的拓扑顺序与参数替换结果（不派发） |
-| `dsh_workflow_start` | 启动一次工作流运行（可先停在待审批） |
-| `dsh_workflow_status` | 查看一次工作流运行的分步日志与结果 |
-| `dsh_workflow_approve` | 批准待审批的工作流运行并继续执行 |
-| `dsh_workflow_resume` | 续跑失败/取消的工作流：只重跑失败与跳过的步骤 |
-| `dsh_workflow_cancel` | 取消工作流运行并取消当前步骤任务 |
-| `dsh_checkpoint_create` | 为仓库创建 git 检查点（快照已跟踪文件与未跟踪文件清单） |
-| `dsh_checkpoint_list` | 列出检查点，可按仓库过滤 |
-| `dsh_checkpoint_restore` | 回滚到检查点（可带 force 重置已移动的 HEAD） |
-| `dsh_checkpoint_remove` | 删除检查点记录及其 git 引用 |
-| `dsh_checkpoint_cleanup` | 按天数和数量清理旧检查点 |
+| `dsh_mission_save` | 创建或更新 mission 任务板 |
+| `dsh_mission_list` | 列出 mission |
+| `dsh_mission_get` | 查看一个 mission 的任务与进度汇总 |
+| `dsh_mission_add_task` | 给 mission 添加任务（可带依赖） |
+| `dsh_mission_update_task` | 更新任务状态、关联 job id 或追加备注 |
+| `dsh_mission_remove` | 删除 mission 及其任务 |
 
 ## 档位、路由与能力
 

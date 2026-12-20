@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code data-adapter-version>0.2.20</code> &middot; Requires DSH <code>0.2.2-rc.1+</code> running (hub mode)</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code data-adapter-version>0.2.21</code> &middot; Requires DSH <code>0.2.2-rc.1+</code> running (hub mode)</sub>
 </p>
 
 <p align="center">
@@ -184,19 +184,12 @@ The plugin's marketplace entry exposes the same tools. Ask for a worker, or use 
 | `dsh_schedule_toggle` | Enable or disable a dispatch schedule |
 | `dsh_schedule_tick` | Run due dispatch schedules now |
 | `describe_image` / `generate_image` | Vision and image generation through the configured bridge |
-| `dsh_workflow_save` | Save a reusable workflow template (step DAG with arg substitution and an approval gate) |
-| `dsh_workflow_list` | List workflow templates and runs |
-| `dsh_workflow_plan` | Preview a template's topological order and resolved args without dispatching |
-| `dsh_workflow_start` | Start a workflow run (may park awaiting approval) |
-| `dsh_workflow_status` | Read one workflow run's per-step journal and result |
-| `dsh_workflow_approve` | Approve a parked workflow run and continue it |
-| `dsh_workflow_resume` | Resume a failed/cancelled run, re-running only failed and skipped steps |
-| `dsh_workflow_cancel` | Cancel a workflow run and its active step job |
-| `dsh_checkpoint_create` | Create a git checkpoint of a repo (tracked snapshot + untracked file list) |
-| `dsh_checkpoint_list` | List checkpoints, optionally filtered by repository |
-| `dsh_checkpoint_restore` | Roll a repository back to a checkpoint (force resets a moved HEAD) |
-| `dsh_checkpoint_remove` | Delete a checkpoint record and its pinned git ref |
-| `dsh_checkpoint_cleanup` | Clean up old checkpoints by age and count |
+| `dsh_mission_save` | Create or update a mission task board |
+| `dsh_mission_list` | List missions |
+| `dsh_mission_get` | Read one mission with its tasks and progress summary |
+| `dsh_mission_add_task` | Add a task to a mission (optional dependencies) |
+| `dsh_mission_update_task` | Update a task status, link a job id or append a note |
+| `dsh_mission_remove` | Delete a mission and its tasks |
 
 ## Tiers, routing and capabilities
 

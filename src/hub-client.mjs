@@ -188,4 +188,12 @@ export const hub = {
   scheduleEnable: (id) => call(`/schedules/${encodeURIComponent(String(id))}/enable`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((b) => b.schedule),
   scheduleDisable: (id) => call(`/schedules/${encodeURIComponent(String(id))}/disable`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((b) => b.schedule),
   scheduleTick: () => call('/schedules/tick', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }),
+  // Mission task board.
+  missionList: () => call('/missions').then((b) => b.missions),
+  missionSave: (mission) => call('/missions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(mission) }).then((b) => b.mission),
+  missionGet: (id) => call(`/missions/${encodeURIComponent(String(id))}`).then((b) => ({ mission: b.mission, summary: b.summary })),
+  missionDelete: (id) => call(`/missions/${encodeURIComponent(String(id))}`, { method: 'DELETE' }),
+  missionAddTask: (id, task) => call(`/missions/${encodeURIComponent(String(id))}/tasks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(task) }).then((b) => b.task),
+  missionUpdateTask: (id, taskId, patch) => call(`/missions/${encodeURIComponent(String(id))}/tasks/${encodeURIComponent(String(taskId))}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }).then((b) => b.task),
+  missionSummary: (id) => call(`/missions/${encodeURIComponent(String(id))}/summary`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((b) => b.summary),
 };
