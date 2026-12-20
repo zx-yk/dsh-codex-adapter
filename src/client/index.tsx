@@ -5,7 +5,7 @@
 import { Component, Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { persistConfigPatch } from './config-save.mjs';
-import { historyStatItems } from './history-view.mjs';
+import { historyStatItems, groupHistoryByDay, defaultHistoryDay, historyTodayKey } from './history-view.mjs';
 
 import { reconcileGhosts, displayJobs, groupJobs, workspaceKey, basenameOf, abbrevPath, workspaceLocks, lockBadgeOf, statusInfoOf, ghostPidOf, procBadgeOf, dueProcProbes, budgetSummary, jobMetaChips, messageLedgerSummary } from './jobs-view';
 
@@ -117,7 +117,7 @@ const COPY = {
     presetFlash: 'flash 模式', presetPro: 'pro 模式',
     flashProvider: 'flash provider', flashModel: 'flash 模型', proProvider: 'pro provider', proModel: 'pro 模型',
     routeDefault: '默认', routeHint: '留空跟随该档位内置默认；自定义 provider 先在 DSH 里配置一次。',
-    updateTitle: '版本与更新', updateCurrent: '当前版本', updateLatest: 'npm 最新', updateAvailable: '发现新版本', updateNone: '已是最新', updateFailed: 'npm 查询失败', updateHint: '市场目录可能缓存滞后；这里直接查询 npm。安装/回滚由 dsh plugin 完成。', updateInstall: '升级命令', updateRollback: '回滚命令',
+    updateCurrent: '当前版本', updateNone: '已是最新', updateFailed: 'npm 查询失败', updateDone: '已更新，重启 DSH 后生效', updateBusy: '更新中…',
     builtInPresetNames: { standard: '标准模式', ptc: 'PTC 模式', minimal: '极简模式', cordis: '创造模式' } as Record<string, string>,
     multimodal: '多模态',
     visionProvider: '视觉 provider', visionModel: '视觉模型', imagegenProvider: '生图 provider',
@@ -156,6 +156,7 @@ const COPY = {
     history: '历史看板', historyEmpty: '还没有历史记录', historyEmptyHint: '完成的 Worker 任务会显示在这里。', historyTotal: '总数', historyDone: '成功', historyFailed: '失败',
     historyAvg: '平均耗时', historyRefresh: '刷新', historyTime: '时间', historyTier: '档位', historyModel: '模型',
     historyStatus: '状态', historyCost: '耗时', historyTask: '任务',
+    historyToday: '今天', historyUnknownDay: '未知日期', historyDayCount: (n: number) => `${n} 条`,
     eventsTitle: '事件流', eventsEmpty: '还没有事件。', eventsOnlyHub: '只有 hub 任务有事件流。', eventsHint: '点击行展开事件流',
     eventsMeta: (j: any) => `${j.provider ?? '?'}/${j.model ?? '?'}${j.effort ? ' @' + j.effort : ''} · ${j.timeoutSeconds ? j.timeoutSeconds + 's 上限' : '无上限'}${j.staleSeconds != null ? ' · 静默 ' + j.staleSeconds + 's' : ''}`,
     eventText: '输出', eventTool: '工具', eventResult: '结果', eventStep: '步骤', eventEnd: '结束', eventApproval: '审批',
@@ -228,7 +229,7 @@ const COPY = {
     presetFlash: 'flash preset', presetPro: 'pro preset',
     flashProvider: 'flash provider', flashModel: 'flash model', proProvider: 'pro provider', proModel: 'pro model',
     routeDefault: 'default', routeHint: 'Empty follows the tier built-in default; configure a custom provider in DSH first.',
-    updateTitle: 'Version & updates', updateCurrent: 'Installed', updateLatest: 'npm latest', updateAvailable: 'Update available', updateNone: 'Up to date', updateFailed: 'npm lookup failed', updateHint: 'The marketplace catalog can lag; this checks npm directly. Install/rollback is done by dsh plugin.', updateInstall: 'Upgrade command', updateRollback: 'Rollback command',
+    updateCurrent: 'Installed', updateNone: 'Up to date', updateFailed: 'npm lookup failed', updateDone: 'Updated; restart DSH to apply', updateBusy: 'Updating…',
     builtInPresetNames: { standard: 'Standard mode', ptc: 'PTC mode', minimal: 'Minimal mode', cordis: 'Creator mode' } as Record<string, string>,
     multimodal: 'Multimodal',
     visionProvider: 'Vision provider', visionModel: 'Vision model', imagegenProvider: 'Image-gen provider',
@@ -267,6 +268,7 @@ const COPY = {
     history: 'History', historyEmpty: 'No history yet', historyEmptyHint: 'Finished worker jobs will appear here.', historyTotal: 'Total', historyDone: 'Done', historyFailed: 'Failed',
     historyAvg: 'Avg duration', historyRefresh: 'Refresh', historyTime: 'Time', historyTier: 'Tier', historyModel: 'Model',
     historyStatus: 'Status', historyCost: 'Duration', historyTask: 'Task',
+    historyToday: 'Today', historyUnknownDay: 'Unknown date', historyDayCount: (n: number) => `${n} items`,
     eventsTitle: 'Events', eventsEmpty: 'No events yet.', eventsOnlyHub: 'Only hub jobs expose an event stream.', eventsHint: 'Click a row to expand its event stream',
     eventsMeta: (j: any) => `${j.provider ?? '?'}/${j.model ?? '?'}${j.effort ? ' @' + j.effort : ''} · ${j.timeoutSeconds ? j.timeoutSeconds + 's cap' : 'no cap'}${j.staleSeconds != null ? ' · quiet ' + j.staleSeconds + 's' : ''}`,
     eventText: 'text', eventTool: 'tool', eventResult: 'result', eventStep: 'step', eventEnd: 'end', eventApproval: 'approval',
@@ -497,7 +499,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   const [jobsLoaded, setJobsLoaded] = useState(false); // first OK snapshot arrived
   const expandedJobRef = useRef<string | null>(null);
   const jobsErrorRef = useRef('');
-  const [hoverTask, setHoverTask] = useState<{ id: string; text: string; right: number; top: number; bottom: number; flip: boolean } | null>(null);
+  const [hoverTask, setHoverTask] = useState<{ id: string; text: string; right: number; top: number; bottom: number; flip: boolean; source: 'jobs' | 'ghost' | 'history' } | null>(null);
   const [status, setStatus] = useState<any>(null);
   const [config, setConfig] = useState<any>(null);
   const [timeoutDraft, setTimeoutDraft] = useState<string | null>(null);
@@ -507,6 +509,8 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   const [presetRoster, setPresetRoster] = useState<{ defaultId?: string; presets: Array<{ id: string; name?: string; trust?: string }> }>({ presets: [] });
   const [providers, setProviders] = useState<Array<{ id: string; name?: string; models?: string[]; model_info?: Record<string, { efforts?: string[]; defaultEffort?: string }> }>>([]);
   const [updateInfo, setUpdateInfo] = useState<any>(null);
+  const [updating, setUpdating] = useState(false);
+  const [updateNote, setUpdateNote] = useState('');
   // Labels are built at render, not at fetch, so they follow a locale switch.
   // A shipped preset's file carries its Chinese name only; the host localizes
   // it by id, and only for trust "system" so a user preset that happens to
@@ -545,6 +549,9 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   const jobsSeq = useRef(0);
   const [historyAgg, setHistoryAgg] = useState<any>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
+  // undefined = not initialised yet (default to today on first load);
+  // null = the user collapsed every day group.
+  const [historyDay, setHistoryDay] = useState<string | null | undefined>(undefined);
   const historySeq = useRef(0);
   const [provForm, setProvForm] = useState<{
     originalId?: string; name: string; type: 'api' | 'cli'; models: string;
@@ -628,7 +635,9 @@ function WorkersPanel({ ctx }: { ctx: any }) {
       for (const [id, value] of Object.entries(prev)) if (keep(id)) next[id] = value;
       return Object.keys(next).length === Object.keys(prev).length ? prev : next;
     });
-    setHoverTask((h) => (h && !ids.has(h.id) ? null : h));
+    // Only a live-board hover tracks the job snapshot; a history hover names a
+    // settled job that is not in this process's map and must survive polling.
+    setHoverTask((h) => (h && h.source === 'jobs' && !ids.has(h.id) && !ghostsRef.current[h.id] ? null : h));
     setJobs(fresh);
     setJobsLoaded(true);
     setGhosts((g) => reconcileGhosts(fresh, g, Date.now()));
@@ -792,13 +801,48 @@ function WorkersPanel({ ctx }: { ctx: any }) {
     configSaveQueue.current = save;
     return save;
   }, [post, get, copy]);
+  const runUpdate = useCallback(async () => {
+    if (updating) return;
+    setUpdating(true);
+    try {
+      setUpdateNote('');
+      const r = await post('/update', {});
+      if (r.ok) {
+        if (r.updated !== false) setUpdateNote(copy.updateDone);
+        void get('/update-status').then((x) => setUpdateInfo(x)).catch(() => {});
+      } else {
+        setUpdateNote(String(r.error ?? copy.updateFailed));
+      }
+    } catch (e: any) {
+      // A dropped connection after the host began swapping bundles is an
+      // unknown outcome; re-read the status instead of claiming failure.
+      setUpdateNote(String(e?.message ?? e));
+      void get('/update-status').then((x) => setUpdateInfo(x)).catch(() => {});
+    } finally {
+      setUpdating(false);
+    }
+  }, [updating, post, get, copy]);
   const loadHistory = useCallback(() => {
     const seq = ++historySeq.current;
     setHistoryLoading(true);
     void get('/history?limit=100').then((r) => {
       // A slower earlier request must not overwrite a newer one or clear its
       // loading flag; only the newest sequence owns the state.
-      if (r.ok && historySeq.current === seq) { setHistoryRows(Array.isArray(r.records) ? r.records : []); setHistoryAgg(r.stats ?? null); }
+      if (r.ok && historySeq.current === seq) {
+        const rows = Array.isArray(r.records) ? r.records : [];
+        setHistoryRows(rows);
+        setHistoryAgg(r.stats ?? null);
+        const days = groupHistoryByDay(rows);
+        setHistoryDay((prev) => {
+          // Nothing to expand yet: keep the "not initialised" sentinel rather
+          // than storing null, which means "the user collapsed everything" and
+          // would stop the first real day from opening later.
+          if (days.length === 0) return prev;
+          if (prev === undefined) return defaultHistoryDay(days);
+          if (prev === null) return null;
+          return days.some((d) => d.day === prev) ? prev : defaultHistoryDay(days);
+        });
+      }
     }).catch(() => {}).finally(() => {
       if (historySeq.current === seq) setHistoryLoading(false);
     });
@@ -1111,7 +1155,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
           onMouseEnter={(e: any) => {
             const rect = e.currentTarget.getBoundingClientRect();
             setHoverTask({
-              id: job.id, text: job.task,
+              id: job.id, text: job.task, source: ghostRow ? 'ghost' : 'jobs',
               right: Math.max(8, window.innerWidth - rect.right),
               top: rect.bottom + 4,
               bottom: window.innerHeight - rect.top + 4,
@@ -1203,6 +1247,8 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   };
 
   const runningJobs = jobsLoaded ? jobs.filter((j: any) => j.status === 'running' && j.originWriterAlive !== false).length : 0;
+  const historyDays = useMemo(() => groupHistoryByDay(historyRows), [historyRows]);
+  const todayKey = historyTodayKey();
   const historyStatusMeta = (status: string) => {
     if (status === 'done') return { label: copy.statusDone, color: '#3fb950' };
     if (status === 'failed') return { label: copy.statusFailed, color: '#e5484d' };
@@ -1297,25 +1343,23 @@ function WorkersPanel({ ctx }: { ctx: any }) {
       )}
 
       {tab === 'config' && (<>
-      {updateInfo && (<>
-        <div style={S.group}>{copy.updateTitle}</div>
-        {block(copy.updateTitle, (<>
-          <div style={{ fontSize: 12, opacity: 0.75, lineHeight: 1.7 }}>
-            {copy.updateCurrent}: <code>{updateInfo.current ?? '?'}</code>
-            {' · '}
-            {copy.updateLatest}: <code>{updateInfo.latest ?? '?'}</code>
-            {' · '}
-            {updateInfo.ok === false ? copy.updateFailed : updateInfo.update_available ? copy.updateAvailable : copy.updateNone}
-          </div>
-          <div style={{ fontSize: 11, opacity: 0.55, lineHeight: 1.6 }}>{copy.updateHint}</div>
-          {updateInfo.update_available && updateInfo.install_command && (
-            <div style={{ fontSize: 11, opacity: 0.8 }}>{copy.updateInstall}: <code>{updateInfo.install_command}</code></div>
+      {updateInfo && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, flexWrap: 'wrap' }}>
+          <span style={{ opacity: 0.75 }}>{copy.updateCurrent}: <code>{updateInfo.current ?? '?'}</code></span>
+          <span style={{ opacity: 0.45 }}>·</span>
+          {updateInfo.ok === false ? (
+            <span style={{ opacity: 0.55 }}>{copy.updateFailed}</span>
+          ) : updateInfo.update_available ? (
+            <button type="button" style={{ ...S.btn, padding: '2px 10px' }} disabled={updating}
+              onClick={() => { void runUpdate(); }}>
+              {updating ? copy.updateBusy : copy.update}
+            </button>
+          ) : (
+            <span style={{ opacity: 0.55 }}>{copy.updateNone}</span>
           )}
-          {updateInfo.rollback_available && updateInfo.rollback_command && (
-            <div style={{ fontSize: 11, opacity: 0.65 }}>{copy.updateRollback}: <code>{updateInfo.rollback_command}</code></div>
-          )}
-        </>))}
-      </>)}
+          {updateNote !== '' && <span style={{ fontSize: 11.5, opacity: 0.7 }}>{updateNote}</span>}
+        </div>
+      )}
       {config && (<>
         <div style={S.group}>{copy.groupDispatch}</div>
         {block(copy.cardDispatch, (<>
@@ -1553,62 +1597,100 @@ function WorkersPanel({ ctx }: { ctx: any }) {
               <div style={S.emptyHint}>{copy.historyEmptyHint}</div>
             </div>
           ) : (
-            <div style={{ overflowX: 'auto', border: '1px solid rgba(128,128,128,0.16)', borderRadius: 10, padding: '0 10px' }}>
-              <table style={{ borderCollapse: 'collapse', width: '100%', minWidth: 760, tableLayout: 'fixed', fontSize: 12 }}>
-                <colgroup>
-                  <col style={{ width: 138 }} />
-                  <col style={{ width: 86 }} />
-                  <col />
-                  <col style={{ width: 180 }} />
-                  <col style={{ width: 64 }} />
-                  <col style={{ width: 72 }} />
-                </colgroup>
-                <thead>
-                  <tr style={{ textAlign: 'left', background: 'rgba(128,128,128,0.06)', opacity: 0.72 }}>
-                    {[copy.historyTime, copy.historyStatus, copy.historyTask, copy.historyModel, copy.historyTier, copy.historyCost].map((h) => (
-                      <th key={h} style={{ padding: '6px 8px', fontWeight: 500, whiteSpace: 'nowrap' }}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {historyRows.map((r) => {
-                    const start = Date.parse(r.startedAt ?? '');
-                    const end = Date.parse(r.endedAt ?? '');
-                    const secs = Number.isFinite(start) && Number.isFinite(end) && end >= start ? ((end - start) / 1000).toFixed(1) + 's' : '—';
-                    const status = historyStatusMeta(typeof r.status === 'string' ? r.status : '');
-                    const modelText = typeof r.model === 'string' ? r.model : '—';
-                    const effortText = typeof r.effort === 'string' ? r.effort : '';
-                    const model = `${modelText}${effortText ? ` @${effortText}` : ''}`;
-                    const task = typeof r.task === 'string' ? r.task : (r.task === null || r.task === undefined ? '' : JSON.stringify(r.task));
-                    const tierText = typeof r.tier === 'string' ? r.tier : (r.tier === null || r.tier === undefined ? '—' : JSON.stringify(r.tier));
-                    return (
-                      <tr key={r.id} style={{ borderTop: '1px solid rgba(128,128,128,0.14)', transition: 'background 120ms ease' }}
-                        onMouseEnter={(e: any) => { e.currentTarget.style.background = 'rgba(128,128,128,0.05)'; }}
-                        onMouseLeave={(e: any) => { e.currentTarget.style.background = 'transparent'; }}>
-                        <td style={{ padding: '6px 8px', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums', opacity: 0.8 }}
-                          title={r.endedAt ? new Date(r.endedAt).toLocaleString() : undefined}>{historyTime(r.endedAt)}</td>
-                        <td style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: status.color }}>
-                            <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', background: 'currentColor', flexShrink: 0 }} />
-                            {status.label}
-                          </span>
-                        </td>
-                        <td style={{ padding: '6px 8px', minWidth: 0, overflow: 'hidden' }} title={task || undefined}>
-                          <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{task || '—'}</div>
-                        </td>
-                        <td style={{ padding: '6px 8px', minWidth: 0, overflow: 'hidden' }} title={model}>
-                          <div style={{ display: 'flex', alignItems: 'baseline', gap: 4, minWidth: 0 }}>
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{modelText}</span>
-                            {effortText && <span style={{ flexShrink: 0, fontSize: 10.5, opacity: 0.55 }}>@{effortText}</span>}
-                          </div>
-                        </td>
-                        <td style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>{tierText}</td>
-                        <td style={{ padding: '6px 8px', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{secs}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {historyDays.map((group) => {
+                const open = group.day === historyDay;
+                const label = group.day === 'unknown'
+                  ? copy.historyUnknownDay
+                  : group.day === todayKey ? `${copy.historyToday} · ${group.day}`
+                  : group.day;
+                return (
+                  <div key={group.day} style={{ border: '1px solid rgba(128,128,128,0.16)', borderRadius: 10, overflow: 'hidden' }}>
+                    <button type="button" aria-expanded={open}
+                      onClick={() => setHistoryDay(open ? null : group.day)}
+                      style={{
+                        display: 'flex', alignItems: 'center', gap: 8, width: '100%', boxSizing: 'border-box',
+                        padding: '8px 12px', border: 'none', background: 'rgba(128,128,128,0.05)',
+                        color: 'inherit', cursor: 'pointer', fontSize: 12.5, fontWeight: 600, textAlign: 'left',
+                      }}>
+                      <span aria-hidden="true" style={{ fontSize: 11, width: 12, flexShrink: 0, textAlign: 'center', opacity: 0.85 }}>{open ? '▾' : '▸'}</span>
+                      <span style={{ whiteSpace: 'nowrap' }}>{label}</span>
+                      <span style={{ fontSize: 11, fontWeight: 400, opacity: 0.6 }}>{copy.historyDayCount(group.count)}</span>
+                    </button>
+                    {open && (
+                      <div style={{ overflowX: 'auto', padding: '0 10px' }}>
+                        <table style={{ borderCollapse: 'collapse', width: '100%', minWidth: 536, tableLayout: 'fixed', fontSize: 12 }}>
+                          <colgroup>
+                            <col style={{ width: 110 }} />
+                            <col style={{ width: 74 }} />
+                            <col style={{ width: 44 }} />
+                            <col />
+                            <col style={{ width: 132 }} />
+                            <col style={{ width: 56 }} />
+                          </colgroup>
+                          <thead>
+                            <tr style={{ textAlign: 'left', background: 'rgba(128,128,128,0.06)', opacity: 0.72 }}>
+                              {[copy.historyTime, copy.historyStatus, copy.historyTier, copy.historyTask, copy.historyModel, copy.historyCost].map((h) => (
+                                <th key={h} style={{ padding: '6px 6px', fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{h}</th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {group.items.map((r: any) => {
+                              const start = Date.parse(r.startedAt ?? '');
+                              const end = Date.parse(r.endedAt ?? '');
+                              const secs = Number.isFinite(start) && Number.isFinite(end) && end >= start ? ((end - start) / 1000).toFixed(1) + 's' : '—';
+                              const status = historyStatusMeta(typeof r.status === 'string' ? r.status : '');
+                              const modelText = typeof r.model === 'string' ? r.model : '—';
+                              const effortText = typeof r.effort === 'string' ? r.effort : '';
+                              const model = `${modelText}${effortText ? ` @${effortText}` : ''}`;
+                              const task = typeof r.task === 'string' ? r.task : (r.task === null || r.task === undefined ? '' : JSON.stringify(r.task));
+                              const tierText = typeof r.tier === 'string' ? r.tier : (r.tier === null || r.tier === undefined ? '—' : JSON.stringify(r.tier));
+                              return (
+                                <tr key={r.id} style={{ borderTop: '1px solid rgba(128,128,128,0.14)', transition: 'background 120ms ease' }}
+                                  onMouseEnter={(e: any) => { e.currentTarget.style.background = 'rgba(128,128,128,0.05)'; }}
+                                  onMouseLeave={(e: any) => { e.currentTarget.style.background = 'transparent'; }}>
+                                  <td style={{ padding: '6px 6px', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums', opacity: 0.8 }}
+                                    title={r.endedAt ? new Date(r.endedAt).toLocaleString() : undefined}>{historyTime(r.endedAt)}</td>
+                                  <td style={{ padding: '6px 6px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: status.color }}>
+                                      <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', background: 'currentColor', flexShrink: 0 }} />
+                                      {status.label}
+                                    </span>
+                                  </td>
+                                  <td style={{ padding: '6px 6px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{tierText}</td>
+                                  <td style={{ padding: '6px 8px', minWidth: 0, overflow: 'hidden' }}
+                                    onMouseEnter={(e: any) => {
+                                      if (!task) return;
+                                      const rect = e.currentTarget.getBoundingClientRect();
+                                      setHoverTask({
+                                        id: r.id, text: task, source: 'history',
+                                        right: Math.max(8, window.innerWidth - rect.right),
+                                        top: rect.bottom + 4,
+                                        bottom: window.innerHeight - rect.top + 4,
+                                        flip: rect.top < 240,
+                                      });
+                                    }}
+                                    onMouseLeave={() => setHoverTask(null)}>
+                                    <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{task || '—'}</div>
+                                  </td>
+                                  <td style={{ padding: '6px 6px', minWidth: 0, overflow: 'hidden' }} title={model}>
+                                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 4, minWidth: 0 }}>
+                                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{modelText}</span>
+                                      {effortText && <span style={{ flexShrink: 0, fontSize: 10.5, opacity: 0.55 }}>@{effortText}</span>}
+                                    </div>
+                                  </td>
+                                  <td style={{ padding: '6px 6px', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{secs}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -1656,7 +1738,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
         <div style={{
           position: 'fixed', right: hoverTask.right, zIndex: 9999,
           ...(hoverTask.flip ? { top: hoverTask.top } : { bottom: hoverTask.bottom }),
-          minWidth: 260, maxWidth: 420, maxHeight: 180, overflowY: 'auto',
+          minWidth: 260, maxWidth: 420, pointerEvents: 'none',
           padding: '8px 12px', borderRadius: 8,
           border: '1px solid rgba(128,128,128,0.35)',
           background: 'Canvas', color: 'CanvasText',

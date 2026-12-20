@@ -65,3 +65,47 @@ export async function fetchUpdateStatus({ registry = REGISTRY, packageName = PAC
 }
 
 export function clearUpdateCache() { cache = undefined; }
+
+
+/**
+ * Run one plugin update through the host's pluginManager. Kept separate from
+ * the HTTP route so the success / already-latest / failure branches can be
+ * tested with a fake manager and a fake npm status.
+ */
+export async function runUpdate({
+  manager,
+  fetchStatus = fetchUpdateStatus,
+  packageName = PACKAGE,
+  clearCache = clearUpdateCache,
+} = {}) {
+  if (!manager || typeof manager.updateBundle !== 'function') {
+    return { ok: false, error: 'this host does not expose pluginManager.updateBundle' };
+  }
+  let status = null;
+  try { status = await fetchStatus(); } catch { /* reported below */ }
+  if (!status?.latest) return { ok: false, error: 'could not read the latest npm version' };
+  const latest = status.latest;
+  const current = status.current ?? installedVersion();
+  // compareVersions returns null when a version is unparseable; a bare <= 0
+  // would treat that as "already up to date" and hide the error.
+  const cmp = current ? compareVersions(latest, current) : null;
+  if (current && cmp === null) {
+    return { ok: false, error: 'could not compare versions: ' + current + ' vs ' + latest };
+  }
+  if (current && cmp <= 0) {
+    clearCache();
+    return { ok: true, updated: false, current, latest };
+  }
+  const result = await manager.updateBundle(packageName, latest, {});
+  const application = result?.result?.application;
+  const failed = application === 'failed' || application === 'cancelled';
+  if (!failed) clearCache();
+  return {
+    ok: !failed,
+    current,
+    latest,
+    step: result?.step,
+    application,
+    error: failed ? (result?.result?.error?.diagnostic ?? result?.result?.error?.code ?? 'update failed') : undefined,
+  };
+}

@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.25</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.26</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
 </p>
 
 <p align="center">
@@ -244,7 +244,7 @@ DSH 的聊天模型是纯文本的，桥接让它们在不离开 harness 的前�
 
 - **实时看板**：按工作区分组，显示状态、步骤、当前工具、token 和任务摘要。点击任意行展开事件流（工具名与参数、结果、助手文本），运行中每 2 秒自动刷新。
 - **持久历史**：终态任务只写一次到 `~/.config/dsh-adapter/history.jsonl`（2000 条 / 8 MB 上限），由 `GET /history` 提供档位/状态/来源过滤、分页与聚合；首次启动会从现有 status shard 回填。
-- **版本与更新**：设置页直接查 npm（不依赖市场目录缓存），并排显示“当前安装版本 / npm 最新”，给出升级与回滚命令。插件本身不安装任何东西——安装与回滚始终由 `dsh plugin` 完成。
+- **版本与更新**：设置页直接查 npm，只显示“当前版本 · 已是最新”；有新版本时该位置变为“更新”按钮，点击后通过宿主 `pluginManager.updateBundle` 更新插件（重启 DSH 生效）。
 - **护栏**：worker→worker 嵌套按 origin chain 限制（默认深度 3）；同一工作区已有写入任务时，第二个派发会被拒绝并给出持有者信息，而不是静默排队。`allow_concurrent_cwd: true` 只用于只读并行，必须同时传 `role: "reviewer"`（仅 hub 模式）；并发的 developer 会被拒绝。
 - **路由信任**：每个 hub HTTP 路由先问 DSH 的 `ctx.connection.requestRejection()`（Host/Origin 围栏加浏览器认证），所以浏览器里打开的页面无法驱动 loopback API。打包的 MCP 客户端只走 loopback、不带浏览器标记，本地通道照常可用。
 

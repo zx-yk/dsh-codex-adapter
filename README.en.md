@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code data-adapter-version>0.2.25</code> &middot; Requires DSH <code>0.2.2-rc.1+</code> running (hub mode)</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code data-adapter-version>0.2.26</code> &middot; Requires DSH <code>0.2.2-rc.1+</code> running (hub mode)</sub>
 </p>
 
 <p align="center">
@@ -247,7 +247,7 @@ Pasted images stay visible in the conversation and reach a text-only model as a 
 
 - **Live board** — grouped by workspace, with status, step, current tool, tokens and a per-job task cell. Click a row to expand its event stream (tool calls with arguments, results, assistant text) and keep it updating every 2s while the job runs.
 - **Durable history** — terminal jobs are appended once to `~/.config/dsh-adapter/history.jsonl` (2000 records / 8 MB cap) and served by `GET /history` with tier / status / source filters, paging and aggregates. Existing status shards are imported on first run.
-- **Version and updates** — the settings panel asks npm directly (the marketplace can lag) and shows the installed version next to the latest published one, with the upgrade and rollback commands. The plugin installs nothing itself: installing and rolling back is always `dsh plugin`.
+- **Version and updates** — the settings panel asks npm directly and shows just “Installed · Up to date”; when a newer version exists that status becomes an Update button, which updates the plugin through the host’s `pluginManager.updateBundle` (restart DSH to apply).
 - **Guardrails** — worker→worker nesting is capped by an origin chain (default depth 3), and a second writer on a workspace another job holds is refused with the holder's info instead of being queued. `allow_concurrent_cwd: true` is read-only fan-out and requires `role: "reviewer"` (hub mode); a concurrent developer is refused.
 - **Route trust** — every hub HTTP route first asks DSH's `ctx.connection.requestRejection()` for a verdict (Host/Origin fence plus browser authentication), so a page open in the user's browser cannot drive the loopback API. The bundled MCP client is loopback-only and sends no browser markers, so its local channel keeps working.
 

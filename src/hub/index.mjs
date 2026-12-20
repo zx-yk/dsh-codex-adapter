@@ -1974,6 +1974,36 @@ export async function apply(ctx) {
       },
     }));
 
+    // One plugin update at a time: two tabs (or a direct API call) must not
+    // interleave remove+install against the same profile.
+    let updateInFlight = false;
+    disposers.push(webServer.register({
+      kind: 'exact', path: `${ROUTE_BASE}/update`,
+      // Browser-marked requests resolve to auth:'required' (routeAuth), so the
+      // host runs its full credential check before the handler; the MCP child
+      // stays anonymous and proves itself with the installation token below.
+      auth: routeAuth,
+      handler: async (req, res) => {
+        const rejection = requestRejectionFor(ctx, req);
+        if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
+        if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' }, { allow: 'POST' });
+        if (updateInFlight) return sendJson(res, 409, { ok: false, error: 'an update is already in progress' });
+        updateInFlight = true;
+        try {
+          const manager = ctx.get?.('pluginManager');
+          const { runUpdate, clearUpdateCache } = await import('../update-center.mjs');
+          try {
+            return sendJson(res, 200, await runUpdate({ manager, clearCache: clearUpdateCache }));
+          } catch (err) {
+            clearUpdateCache?.();
+            return sendJson(res, 500, { ok: false, error: err?.message ?? String(err) });
+          }
+        } finally {
+          updateInFlight = false;
+        }
+      },
+    }));
+
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/update-status`,
       // Browser-marked requests resolve to auth:'required' (routeAuth), so the

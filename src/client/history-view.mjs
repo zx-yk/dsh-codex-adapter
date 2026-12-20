@@ -11,3 +11,49 @@ export function historyStatItems(stats, copy) {
     { key: 'avg', label: copy.historyAvg, value: `${stats?.avgSeconds ?? 0}s` },
   ];
 }
+
+const pad2 = (n) => String(n).padStart(2, '0');
+
+/** Local calendar day key for `now`, matching historyDayKey. */
+export function historyTodayKey(now = new Date()) {
+  return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+}
+
+/**
+ * Local calendar day key ("YYYY-MM-DD") for a history row timestamp. Rows
+ * without a parseable timestamp land in the "unknown" bucket at the end.
+ */
+export function historyDayKey(iso) {
+  const d = new Date(iso ?? '');
+  if (Number.isNaN(d.getTime())) return 'unknown';
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+/**
+ * Group history rows by day, newest day first, preserving row order inside
+ * each group. The board expands one day at a time; the default day is today
+ * when it has rows, otherwise the newest day that does.
+ */
+export function groupHistoryByDay(rows) {
+  const groups = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const day = historyDayKey(row?.endedAt ?? row?.startedAt);
+    const list = groups.get(day);
+    if (list) list.push(row);
+    else groups.set(day, [row]);
+  }
+  return [...groups.entries()]
+    .map(([day, items]) => ({ day, items, count: items.length }))
+    .sort((a, b) => {
+      if (a.day === 'unknown') return 1;
+      if (b.day === 'unknown') return -1;
+      return a.day < b.day ? 1 : a.day > b.day ? -1 : 0;
+    });
+}
+
+/** The day group to expand first: today when present, else the newest day. */
+export function defaultHistoryDay(days, now = new Date()) {
+  if (!Array.isArray(days) || days.length === 0) return null;
+  const today = historyTodayKey(now);
+  return days.some((d) => d.day === today) ? today : days[0].day;
+}

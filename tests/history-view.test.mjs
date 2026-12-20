@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { historyStatItems } from '../src/client/history-view.mjs';
+import { historyStatItems, groupHistoryByDay, defaultHistoryDay, historyDayKey } from '../src/client/history-view.mjs';
 
 const copy = {
   historyTotal: 'Total',
@@ -25,4 +25,30 @@ test('history summary maps server totals and average duration', () => {
     { key: 'failed', label: 'Failed', value: 2 },
     { key: 'avg', label: 'Average duration', value: '12s' },
   ]);
+});
+
+test('history rows group by local day, newest first, unknown last', () => {
+  const rows = [
+    { id: 'a', endedAt: '2026-12-20T09:00:00' },
+    { id: 'b', endedAt: '2026-12-19T09:00:00' },
+    { id: 'c', endedAt: '2026-12-20T01:00:00' },
+    { id: 'd', endedAt: null, startedAt: null },
+  ];
+  const days = groupHistoryByDay(rows);
+  assert.deepEqual(days.map((d) => d.day), ['2026-12-20', '2026-12-19', 'unknown']);
+  assert.deepEqual(days[0].items.map((r) => r.id), ['a', 'c']);
+  assert.equal(days[0].count, 2);
+  assert.equal(historyDayKey('not-a-date'), 'unknown');
+});
+
+test('the default expanded day is today when present, else the newest day', () => {
+  const now = new Date('2026-12-20T12:00:00');
+  const days = groupHistoryByDay([
+    { id: 'a', endedAt: '2026-12-20T09:00:00' },
+    { id: 'b', endedAt: '2026-12-18T09:00:00' },
+  ]);
+  assert.equal(defaultHistoryDay(days, now), '2026-12-20');
+  const older = groupHistoryByDay([{ id: 'b', endedAt: '2026-12-18T09:00:00' }]);
+  assert.equal(defaultHistoryDay(older, now), '2026-12-18');
+  assert.equal(defaultHistoryDay([], now), null);
 });
