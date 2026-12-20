@@ -14,6 +14,9 @@ import { installWorkerQuestionHandoff } from '../worker-question.mjs';
 import { appendHistory, backfillHistory, historyStats, readHistory, readHistoryIds } from '../history.mjs';
 import { DEFAULT_STALL_SECONDS, jobProblem, budgetProblem, quietSeconds } from '../job-watchdog.mjs';
 import { prepareSandboxTemp } from '../sandbox-temp.mjs';
+import { createWorkflowStore } from '../workflows.mjs';
+import { createCheckpoint, restoreCheckpoint, listCheckpoints, getCheckpoint, removeCheckpoint, cleanupOldCheckpoints } from '../checkpoints.mjs';
+import { registerExtraRoutes } from '../hub-extras.mjs';
 
 
 /** One readable line per session event, kept in a small per-job ring so a
@@ -164,8 +167,9 @@ export class WorkerRegistry {
   normalizeBudget(budget) {
     const b = budget && typeof budget === 'object' ? budget : {};
     const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0);
-    const out = { tokens: num(b.tokens), tool_calls: num(b.tool_calls), max_steps: num(b.max_steps) };
-    return out.tokens || out.tool_calls || out.max_steps ? out : undefined;
+    const usd = Number.isFinite(Number(b.usd)) && Number(b.usd) > 0 ? Number(b.usd) : 0;
+    const out = { tokens: num(b.tokens), tool_calls: num(b.tool_calls), max_steps: num(b.max_steps), ...(usd > 0 ? { usd } : {}) };
+    return out.tokens || out.tool_calls || out.max_steps || out.usd ? out : undefined;
   }
 
   /** Remember one message in the per-job delivery ledger (bounded). */
@@ -181,7 +185,7 @@ export class WorkerRegistry {
   /** Stop a job the moment it crosses a budget cap (no 30s watchdog wait). */
   enforceBudget(job) {
     if (!job || job.status !== 'running') return;
-    const problem = budgetProblem(job);
+    const problem = budgetProblem(job, this.getConfig?.().cost_prices);
     if (!problem) return;
     job.status = 'failed';
     job.failureKind = problem.kind;
@@ -1046,7 +1050,7 @@ export class WorkerRegistry {
         continue;
       }
       const expiry = job.status === 'running' && job.lease && now > job.lease.expiresAt ? { kind: 'lease', reason: 'lease expired: dispatcher stopped polling' } : null;
-      const problem = expiry ?? budgetProblem(job) ?? jobProblem(job, now, stall);
+      const problem = expiry ?? budgetProblem(job, this.getConfig?.().cost_prices) ?? jobProblem(job, now, stall);
       if (!problem) continue;
       job.status = 'failed';
       job.failureKind = problem.kind ?? 'unknown';
@@ -2139,6 +2143,8 @@ export async function apply(ctx) {
         }
       },
     }));
+
+    registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRejectionFor, sendJson, readBody, disposers });
 
     return () => { for (const d of disposers.reverse()) d(); };
   });

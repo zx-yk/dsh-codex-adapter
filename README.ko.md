@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 현재 plugin 릴리스: <code data-adapter-version>0.2.19</code> &middot; DSH <code>0.2.2-rc.1+</code>에서 테스트됨</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 현재 plugin 릴리스: <code data-adapter-version>0.2.20</code> &middot; DSH <code>0.2.2-rc.1+</code>에서 테스트됨</sub>
 </p>
 
 <p align="center">
@@ -335,6 +335,24 @@ node src/install/cli.mjs grok
 | `dsh_worker_worktree` | 저장소의 git worktree 나열 또는 격리 dispatch가 만든 것 제거 |
 | `dsh_worker_continue` | 종료된 worker를 같은 세션에서 계속 |
 | `dsh_worker_probe` | 구성된 provider/model을 작은 요청으로 테스트 |
+| `dsh_workflow_save` | 워크플로 템플릿 저장/업데이트 (다단계 DAG, 승인, 재개) |
+| `dsh_workflow_list` | 워크플로 템플릿 목록 |
+| `dsh_workflow_plan` | 단계 순서와 인자 치환 미리보기 (dispatch 없음) |
+| `dsh_workflow_start` | 워크플로 실행 시작 (worker 단계별 dispatch, 기록) |
+| `dsh_workflow_status` | 실행 조회 또는 전체 실행 목록 |
+| `dsh_workflow_approve` | 대기 중인 실행 승인 |
+| `dsh_workflow_resume` | 실패/취소된 실행 재개 (실패/건너뛴 단계만) |
+| `dsh_workflow_cancel` | 실행 취소 |
+| `dsh_checkpoint_create` | worker 변경 롤백용 git 체크포인트 생성 |
+| `dsh_checkpoint_list` | 체크포인트 목록 |
+| `dsh_checkpoint_restore` | 체크포인트 복원 (안전 검사 포함) |
+| `dsh_checkpoint_remove` | 체크포인트 레코드와 pinned ref 삭제 |
+| `dsh_checkpoint_cleanup` | 오래된 체크포인트 정리 |
+| `dsh_schedule_save` | 반복 또는 일회성 dispatch 일정 저장 |
+| `dsh_schedule_list` | 일정 목록 |
+| `dsh_schedule_delete` | 일정 삭제 |
+| `dsh_schedule_toggle` | 일정 활성/비활성 |
+| `dsh_schedule_tick` | 지금 만기된 일정 실행 |
 | `dsh_worker_status` | 모든 job의 실시간 progress 조회(turn/step/현재 tool/token) + cwd advisory lock |
 | `dsh_worker_result` | 결과 가져오기, `wait_seconds` 지정 가능 |
 | `dsh_worker_cancel` | 지정한 job 취소 및 해당 runtime process 종료 |

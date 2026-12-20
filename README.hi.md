@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; वर्तमान प्लगइन रिलीज: <code data-adapter-version>0.2.19</code> &middot; DSH <code>0.2.2-rc.1+</code> के साथ परीक्षित</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; वर्तमान प्लगइन रिलीज: <code data-adapter-version>0.2.20</code> &middot; DSH <code>0.2.2-rc.1+</code> के साथ परीक्षित</sub>
 </p>
 
 <p align="center">
@@ -335,6 +335,24 @@ node src/install/cli.mjs grok
 | `dsh_worker_worktree` | रिपॉज़िटरी के git worktree सूचीबद्ध करें या अलग dispatch से बनाए गए को हटाएँ |
 | `dsh_worker_continue` | पूर्ण हो चुके worker को उसी सत्र में जारी रखें |
 | `dsh_worker_probe` | एक छोटे अनुरोध से कॉन्फ़िगर किए गए provider/model का परीक्षण करें |
+| `dsh_workflow_save` | वर्कफ़्लो टेम्पलेट सहेजें/अपडेट करें (बहु-चरण DAG, स्वीकृति और पुनः आरंभ) |
+| `dsh_workflow_list` | वर्कफ़्लो टेम्पलेट सूचीबद्ध करें |
+| `dsh_workflow_plan` | चरण क्रम और आर्ग्युमेंट प्रतिस्थापन का पूर्वावलोकन (बिना dispatch) |
+| `dsh_workflow_start` | वर्कफ़्लो रन शुरू करें (worker चरण-दर-चरण dispatch, लॉग) |
+| `dsh_workflow_status` | रन पढ़ें या सभी रन सूचीबद्ध करें |
+| `dsh_workflow_approve` | प्रतीक्षारत रन को स्वीकृत करें |
+| `dsh_workflow_resume` | विफल/रद्द रन फिर शुरू करें (केवल विफल/छोड़े चरण) |
+| `dsh_workflow_cancel` | रन रद्द करें |
+| `dsh_checkpoint_create` | worker बदलाव वापस लाने के लिए git checkpoint बनाएँ |
+| `dsh_checkpoint_list` | checkpoint सूचीबद्ध करें |
+| `dsh_checkpoint_restore` | checkpoint पुनर्स्थापित करें (सुरक्षा जाँच के साथ) |
+| `dsh_checkpoint_remove` | checkpoint रिकॉर्ड और pinned ref हटाएँ |
+| `dsh_checkpoint_cleanup` | पुराने checkpoint साफ़ करें |
+| `dsh_schedule_save` | आवर्ती या एक बार का dispatch शेड्यूल सहेजें |
+| `dsh_schedule_list` | शेड्यूल सूचीबद्ध करें |
+| `dsh_schedule_delete` | शेड्यूल हटाएँ |
+| `dsh_schedule_toggle` | शेड्यूल सक्षम/अक्षम करें |
+| `dsh_schedule_tick` | अभी देय शेड्यूल चलाएँ |
 | `dsh_worker_status` | सभी job की रीयल-टाइम प्रगति (turn/step/current tool/token) + cwd advisory locks |
 | `dsh_worker_result` | परिणाम प्राप्त करें, `wait_seconds` निर्दिष्ट कर सकता है प्रतीक्षा करने के लिए |
 | `dsh_worker_cancel` | निर्दिष्ट job को रद्द करें, इसकी रनटाइम प्रक्रिया समाप्त करें |

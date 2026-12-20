@@ -53,7 +53,7 @@ const EXPECTED_TOOLS = [
   'dsh_worker_continue',
   'dsh_worker_cancel',
   'dsh_worker_diff',
-  'dsh_worker_worktree', 'dsh_worker_inbox', 'dsh_worker_history',
+  'dsh_worker_worktree', 'dsh_worker_inbox', 'dsh_worker_history', 'dsh_workflow_save', 'dsh_workflow_list', 'dsh_workflow_plan', 'dsh_workflow_start', 'dsh_workflow_status', 'dsh_workflow_approve', 'dsh_workflow_resume', 'dsh_workflow_cancel', 'dsh_checkpoint_create', 'dsh_checkpoint_list', 'dsh_checkpoint_restore', 'dsh_checkpoint_remove', 'dsh_checkpoint_cleanup', 'dsh_schedule_save', 'dsh_schedule_list', 'dsh_schedule_delete', 'dsh_schedule_toggle', 'dsh_schedule_tick',
 ].sort();
 
 const HOST_RUNTIME_PACKAGES = [
@@ -79,7 +79,13 @@ const HOST_RUNTIME_PACKAGES = [
   '@deepseek-ai/dsh-tool-todo',
 ].sort();
 
-const tempDirs = [];
+const tempDirs = [,
+  'dsh_schedule_save',
+  'dsh_schedule_list',
+  'dsh_schedule_delete',
+  'dsh_schedule_toggle',
+  'dsh_schedule_tick',
+];
 let child = null;
 
 function cleanup() {

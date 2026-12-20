@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Versión actual del plugin: <code data-adapter-version>0.2.19</code> &middot; Probado con DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Versión actual del plugin: <code data-adapter-version>0.2.20</code> &middot; Probado con DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -335,6 +335,24 @@ Desinstalar: `node src/install/cli.mjs uninstall-grok`
 | `dsh_worker_worktree` | Listar los git worktrees de un repositorio o eliminar uno creado por un dispatch aislado |
 | `dsh_worker_continue` | Continuar un worker finalizado en la misma sesión |
 | `dsh_worker_probe` | Probar un proveedor/modelo configurado con una petición mínima |
+| `dsh_workflow_save` | Guardar/actualizar una plantilla de workflow (DAG multietapa, aprobación y reanudación) |
+| `dsh_workflow_list` | Listar plantillas de workflow |
+| `dsh_workflow_plan` | Previsualizar el orden de pasos y la sustitución de argumentos (sin dispatch) |
+| `dsh_workflow_start` | Iniciar una ejecución (despacha workers paso a paso y registra cada uno) |
+| `dsh_workflow_status` | Leer una ejecución o listar todas |
+| `dsh_workflow_approve` | Aprobar una ejecución en espera |
+| `dsh_workflow_resume` | Reanudar una ejecución fallida/cancelada (solo pasos fallidos/omitidos) |
+| `dsh_workflow_cancel` | Cancelar una ejecución |
+| `dsh_checkpoint_create` | Crear un checkpoint git para revertir cambios del worker |
+| `dsh_checkpoint_list` | Listar checkpoints |
+| `dsh_checkpoint_restore` | Restaurar un checkpoint (con protecciones) |
+| `dsh_checkpoint_remove` | Eliminar el registro y la ref fijada |
+| `dsh_checkpoint_cleanup` | Limpiar checkpoints antiguos |
+| `dsh_schedule_save` | Guardar un horario de dispatch recurrente o único |
+| `dsh_schedule_list` | Listar horarios |
+| `dsh_schedule_delete` | Eliminar un horario |
+| `dsh_schedule_toggle` | Activar/desactivar un horario |
+| `dsh_schedule_tick` | Ejecutar ahora los horarios vencidos |
 | `dsh_worker_status` | Progreso en tiempo real de todos los jobs (turn/step/herramienta actual/token) + bloqueos consultivos de cwd |
 | `dsh_worker_result` | Recupera el resultado; se puede especificar `wait_seconds` para esperar |
 | `dsh_worker_cancel` | Cancela el job indicado y termina su proceso runtime |

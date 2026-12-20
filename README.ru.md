@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Текущий релиз плагина: <code data-adapter-version>0.2.19</code> &middot; Проверено с DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Текущий релиз плагина: <code data-adapter-version>0.2.20</code> &middot; Проверено с DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -335,6 +335,24 @@ node src/install/cli.mjs grok
 | `dsh_worker_worktree` | Показать git worktree репозитория или удалить созданный изолированной отправкой |
 | `dsh_worker_continue` | Продолжить завершённый worker в той же сессии |
 | `dsh_worker_probe` | Проверить настроенный provider/model крошечным запросом |
+| `dsh_workflow_save` | Сохранить/обновить шаблон workflow (многошаговый DAG, одобрение, возобновление) |
+| `dsh_workflow_list` | Список шаблонов workflow |
+| `dsh_workflow_plan` | Предпросмотр порядка шагов и подстановки аргументов (без dispatch) |
+| `dsh_workflow_start` | Запустить выполнение (пошаговый dispatch воркеров, журнал) |
+| `dsh_workflow_status` | Прочитать выполнение или список всех выполнений |
+| `dsh_workflow_approve` | Одобрить ожидающее выполнение |
+| `dsh_workflow_resume` | Возобновить неудавшееся/отменённое выполнение (только неудавшиеся/пропущенные шаги) |
+| `dsh_workflow_cancel` | Отменить выполнение |
+| `dsh_checkpoint_create` | Создать git-чекпоинт для отката изменений воркера |
+| `dsh_checkpoint_list` | Список чекпоинтов |
+| `dsh_checkpoint_restore` | Восстановить чекпоинт (с защитными проверками) |
+| `dsh_checkpoint_remove` | Удалить запись чекпоинта и закреплённый ref |
+| `dsh_checkpoint_cleanup` | Очистить старые чекпоинты |
+| `dsh_schedule_save` | Сохранить повторяющееся или разовое расписание dispatch |
+| `dsh_schedule_list` | Список расписаний |
+| `dsh_schedule_delete` | Удалить расписание |
+| `dsh_schedule_toggle` | Включить/выключить расписание |
+| `dsh_schedule_tick` | Выполнить наступившие расписания сейчас |
 | `dsh_worker_status` | Прогресс всех заданий в реальном времени (ход/шаг/текущий инструмент/токены) + рекомендательные блокировки cwd |
 | `dsh_worker_result` | Получение результата, можно указать `wait_seconds` для ожидания |
 | `dsh_worker_cancel` | Отмена указанного задания и завершение его процесса рантайма |

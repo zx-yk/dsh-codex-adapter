@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Aktuelles Plugin-Release: <code data-adapter-version>0.2.19</code> &middot; Getestet mit DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Aktuelles Plugin-Release: <code data-adapter-version>0.2.20</code> &middot; Getestet mit DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -335,6 +335,24 @@ Deinstallation: `node src/install/cli.mjs uninstall-grok`
 | `dsh_worker_worktree` | Git-Worktrees eines Repos auflisten oder einen von einem isolierten Dispatch erstellten entfernen |
 | `dsh_worker_continue` | Einen abgeschlossenen Worker in derselben Sitzung fortsetzen |
 | `dsh_worker_probe` | Einen konfigurierten Provider/Modell mit einer winzigen Anfrage testen |
+| `dsh_workflow_save` | Workflow-Vorlage speichern/aktualisieren (mehrstufiger DAG, Freigabe, Fortsetzen) |
+| `dsh_workflow_list` | Workflow-Vorlagen auflisten |
+| `dsh_workflow_plan` | Schrittfolge und Argumentersetzung einer Vorlage anzeigen (ohne Dispatch) |
+| `dsh_workflow_start` | Workflow-Lauf starten (Worker schrittweise dispatchen, protokollieren) |
+| `dsh_workflow_status` | Workflow-Lauf lesen oder alle Läufe auflisten |
+| `dsh_workflow_approve` | Einen wartenden Workflow-Lauf freigeben |
+| `dsh_workflow_resume` | Fehlgeschlagenen/abgebrochenen Lauf fortsetzen (nur fehlgeschlagene/übersprungene Schritte) |
+| `dsh_workflow_cancel` | Einen Workflow-Lauf abbrechen |
+| `dsh_checkpoint_create` | Git-Checkpoint erstellen, um Worker-Änderungen zurückzurollen |
+| `dsh_checkpoint_list` | Checkpoints auflisten |
+| `dsh_checkpoint_restore` | Checkpoint wiederherstellen (mit Schutzprüfungen) |
+| `dsh_checkpoint_remove` | Checkpoint-Datensatz und gepinnten Ref löschen |
+| `dsh_checkpoint_cleanup` | Alte Checkpoints bereinigen |
+| `dsh_schedule_save` | Wiederkehrenden oder einmaligen Dispatch-Zeitplan speichern |
+| `dsh_schedule_list` | Zeitpläne auflisten |
+| `dsh_schedule_delete` | Zeitplan löschen |
+| `dsh_schedule_toggle` | Zeitplan aktivieren/deaktivieren |
+| `dsh_schedule_tick` | Fällige Zeitpläne jetzt ausführen |
 | `dsh_worker_status` | Echtzeit-Fortschritt aller Jobs (Turn/Schritt/aktuelles Tool/Token) + cwd-Advisory-Locks |
 | `dsh_worker_result` | Holt das Ergebnis, kann mit `wait_seconds` warten |
 | `dsh_worker_cancel` | Bricht den angegebenen Job ab und beendet seinen Runtime-Prozess |

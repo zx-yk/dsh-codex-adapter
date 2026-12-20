@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code data-adapter-version>0.2.19</code> &middot; Requires DSH <code>0.2.2-rc.1+</code> running (hub mode)</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code data-adapter-version>0.2.20</code> &middot; Requires DSH <code>0.2.2-rc.1+</code> running (hub mode)</sub>
 </p>
 
 <p align="center">
@@ -165,7 +165,38 @@ The plugin's marketplace entry exposes the same tools. Ask for a worker, or use 
 | `dsh_worker_cancel` | Cancel a job and release its lock |
 | `dsh_worker_config` | Read or change session tier / mode / route / policy |
 | `dsh_worker_probe` | Test one configured provider/model with a tiny request |
+| `dsh_workflow_save` | Create or update a durable workflow template (multi-step DAG, approval and resume) |
+| `dsh_workflow_list` | List workflow templates |
+| `dsh_workflow_plan` | Preview the step order and arg substitution of a run (no dispatch) |
+| `dsh_workflow_start` | Start a workflow run (dispatch workers step by step, journal each) |
+| `dsh_workflow_status` | Read a workflow run or list all runs |
+| `dsh_workflow_approve` | Approve a parked workflow run |
+| `dsh_workflow_resume` | Resume a failed/cancelled run (only failed/skipped steps re-run) |
+| `dsh_workflow_cancel` | Cancel a workflow run |
+| `dsh_checkpoint_create` | Snapshot a git repo so worker changes can be rolled back |
+| `dsh_checkpoint_list` | List checkpoints |
+| `dsh_checkpoint_restore` | Restore a checkpoint (with safety guards) |
+| `dsh_checkpoint_remove` | Delete a checkpoint record and pinned ref |
+| `dsh_checkpoint_cleanup` | Clean up old checkpoints |
+| `dsh_schedule_save` | Create or update a dispatch schedule (interval or once) |
+| `dsh_schedule_list` | List dispatch schedules |
+| `dsh_schedule_delete` | Delete a dispatch schedule |
+| `dsh_schedule_toggle` | Enable or disable a dispatch schedule |
+| `dsh_schedule_tick` | Run due dispatch schedules now |
 | `describe_image` / `generate_image` | Vision and image generation through the configured bridge |
+| `dsh_workflow_save` | Save a reusable workflow template (step DAG with arg substitution and an approval gate) |
+| `dsh_workflow_list` | List workflow templates and runs |
+| `dsh_workflow_plan` | Preview a template's topological order and resolved args without dispatching |
+| `dsh_workflow_start` | Start a workflow run (may park awaiting approval) |
+| `dsh_workflow_status` | Read one workflow run's per-step journal and result |
+| `dsh_workflow_approve` | Approve a parked workflow run and continue it |
+| `dsh_workflow_resume` | Resume a failed/cancelled run, re-running only failed and skipped steps |
+| `dsh_workflow_cancel` | Cancel a workflow run and its active step job |
+| `dsh_checkpoint_create` | Create a git checkpoint of a repo (tracked snapshot + untracked file list) |
+| `dsh_checkpoint_list` | List checkpoints, optionally filtered by repository |
+| `dsh_checkpoint_restore` | Roll a repository back to a checkpoint (force resets a moved HEAD) |
+| `dsh_checkpoint_remove` | Delete a checkpoint record and its pinned git ref |
+| `dsh_checkpoint_cleanup` | Clean up old checkpoints by age and count |
 
 ## Tiers, routing and capabilities
 

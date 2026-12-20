@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> • 目前外掛程式版本: <code data-adapter-version>0.2.19</code> • 測試版本 DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> • 目前外掛程式版本: <code data-adapter-version>0.2.20</code> • 測試版本 DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -333,6 +333,24 @@ node src/install/cli.mjs grok
 | `dsh_worker_worktree` | 列出倉庫的 git worktree，或刪除隔離分派建立的 worktree |
 | `dsh_worker_continue` | 在相同工作階段繼續已結束的 worker |
 | `dsh_worker_probe` | 以極小請求測試已設定的 provider/model |
+| `dsh_workflow_save` | 儲存或更新可重用的工作流模板（多步驟 DAG，支援審批與續跑） |
+| `dsh_workflow_list` | 列出工作流模板 |
+| `dsh_workflow_plan` | 預覽一次工作流執行的步驟順序與參數替換（不派發） |
+| `dsh_workflow_start` | 啟動一次工作流執行（逐步派發 worker，記錄日誌） |
+| `dsh_workflow_status` | 查看工作流執行狀態或列出全部執行 |
+| `dsh_workflow_approve` | 批准待審批的工作流執行 |
+| `dsh_workflow_resume` | 續跑失敗或取消的工作流（只重跑失敗或跳過的步驟） |
+| `dsh_workflow_cancel` | 取消工作流執行 |
+| `dsh_checkpoint_create` | 為 git 倉庫建立檔案檢查點，可回滾 worker 改動 |
+| `dsh_checkpoint_list` | 列出檢查點 |
+| `dsh_checkpoint_restore` | 還原檢查點（含回滾保護） |
+| `dsh_checkpoint_remove` | 刪除檢查點記錄與 pinned ref |
+| `dsh_checkpoint_cleanup` | 清理舊檢查點 |
+| `dsh_schedule_save` | 儲存週期性或一次性的派發排程 |
+| `dsh_schedule_list` | 列出排程 |
+| `dsh_schedule_delete` | 刪除排程 |
+| `dsh_schedule_toggle` | 啟用/停用排程 |
+| `dsh_schedule_tick` | 立即執行到期排程 |
 | `dsh_worker_status` | 查詢所有工作的即時進度（turn/step/目前工具/代幣）+ cwd 建議鎖 |
 | `dsh_worker_result` | 取得結果，可指定 `wait_seconds` 等待 |
 | `dsh_worker_cancel` | 取消指定工作，終止其 runtime 程序 |

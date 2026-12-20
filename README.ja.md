@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 現行プラグインリリース: <code data-adapter-version>0.2.19</code> &middot; 動作確認済み DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 現行プラグインリリース: <code data-adapter-version>0.2.20</code> &middot; 動作確認済み DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -333,6 +333,24 @@ node src/install/cli.mjs grok
 | `dsh_worker_worktree` | リポジトリの git worktree を一覧表示、または隔離ディスパッチが作成したものを削除 |
 | `dsh_worker_continue` | 終了した worker を同じセッションで続行 |
 | `dsh_worker_probe` | 設定済みの provider/model を小さなリクエストでテスト |
+| `dsh_workflow_save` | ワークフローテンプレートを保存/更新（多段 DAG、承認、再開） |
+| `dsh_workflow_list` | ワークフローテンプレート一覧 |
+| `dsh_workflow_plan` | ステップ順と引数置換をプレビュー（ディスパッチなし） |
+| `dsh_workflow_start` | ワークフロー実行を開始（worker を段階的にディスパッチ、記録） |
+| `dsh_workflow_status` | 実行を取得、または全実行を一覧 |
+| `dsh_workflow_approve` | 承認待ちの実行を承認 |
+| `dsh_workflow_resume` | 失敗/キャンセルされた実行を再開（失敗/スキップしたステップのみ） |
+| `dsh_workflow_cancel` | 実行をキャンセル |
+| `dsh_checkpoint_create` | worker の変更を戻す git チェックポイントを作成 |
+| `dsh_checkpoint_list` | チェックポイント一覧 |
+| `dsh_checkpoint_restore` | チェックポイントを復元（保護チェック付き） |
+| `dsh_checkpoint_remove` | チェックポイント記録と固定 ref を削除 |
+| `dsh_checkpoint_cleanup` | 古いチェックポイントを整理 |
+| `dsh_schedule_save` | 定期または単発のディスパッチスケジュールを保存 |
+| `dsh_schedule_list` | スケジュール一覧 |
+| `dsh_schedule_delete` | スケジュールを削除 |
+| `dsh_schedule_toggle` | スケジュールを有効/無効化 |
+| `dsh_schedule_tick` | 期限到来のスケジュールを今すぐ実行 |
 | `dsh_worker_status` | 全ジョブのリアルタイム進捗を照会 (turn/step/現在のツール/トークン) + cwd アドバイザリロック |
 | `dsh_worker_result` | 結果を取得。`wait_seconds` を指定して待機できます |
 | `dsh_worker_cancel` | 指定したジョブをキャンセルし、そのランタイムプロセスを終了します |

@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Rilis plugin saat ini: <code data-adapter-version>0.2.19</code> &middot; Diuji dengan DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Rilis plugin saat ini: <code data-adapter-version>0.2.20</code> &middot; Diuji dengan DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -335,6 +335,24 @@ Uninstall: `node src/install/cli.mjs uninstall-grok`
 | `dsh_worker_worktree` | Daftar git worktree repositori atau hapus yang dibuat oleh dispatch terisolasi |
 | `dsh_worker_continue` | Lanjutkan worker yang selesai dalam sesi yang sama |
 | `dsh_worker_probe` | Uji provider/model yang dikonfigurasi dengan permintaan kecil |
+| `dsh_workflow_save` | Simpan/perbarui templat workflow (DAG multi-langkah, persetujuan, lanjutkan) |
+| `dsh_workflow_list` | Daftar templat workflow |
+| `dsh_workflow_plan` | Pratinjau urutan langkah dan substitusi argumen (tanpa dispatch) |
+| `dsh_workflow_start` | Mulai run workflow (dispatch worker langkah demi langkah, catat) |
+| `dsh_workflow_status` | Baca run atau daftar semua run |
+| `dsh_workflow_approve` | Setujui run yang menunggu |
+| `dsh_workflow_resume` | Lanjutkan run gagal/dibatalkan (hanya langkah gagal/dilewati) |
+| `dsh_workflow_cancel` | Batalkan run |
+| `dsh_checkpoint_create` | Buat checkpoint git untuk membatalkan perubahan worker |
+| `dsh_checkpoint_list` | Daftar checkpoint |
+| `dsh_checkpoint_restore` | Pulihkan checkpoint (dengan pengaman) |
+| `dsh_checkpoint_remove` | Hapus catatan dan ref yang dipin |
+| `dsh_checkpoint_cleanup` | Bersihkan checkpoint lama |
+| `dsh_schedule_save` | Simpan jadwal dispatch berulang atau sekali |
+| `dsh_schedule_list` | Daftar jadwal |
+| `dsh_schedule_delete` | Hapus jadwal |
+| `dsh_schedule_toggle` | Aktifkan/nonaktifkan jadwal |
+| `dsh_schedule_tick` | Jalankan jadwal yang jatuh tempo sekarang |
 | `dsh_worker_status` | Progres waktu nyata semua job (turn/langkah/tool saat ini/token) + advisory lock cwd |
 | `dsh_worker_result` | Ambil hasil, dapat menentukan `wait_seconds` untuk menunggu |
 | `dsh_worker_cancel` | Batalkan job tertentu, hentikan proses runtime-nya |

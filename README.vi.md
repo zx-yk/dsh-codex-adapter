@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Phiên bản plugin hiện tại: <code data-adapter-version>0.2.19</code> &middot; Đã kiểm thử với DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Phiên bản plugin hiện tại: <code data-adapter-version>0.2.20</code> &middot; Đã kiểm thử với DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -335,6 +335,24 @@ Gỡ cài đặt: `node src/install/cli.mjs uninstall-grok`
 | `dsh_worker_worktree` | Liệt kê git worktree của kho hoặc xóa một cái do dispatch cô lập tạo |
 | `dsh_worker_continue` | Tiếp tục worker đã xong trong cùng phiên |
 | `dsh_worker_probe` | Kiểm tra provider/model đã cấu hình bằng một yêu cầu nhỏ |
+| `dsh_workflow_save` | Lưu/cập nhật mẫu workflow (DAG nhiều bước, phê duyệt, tiếp tục) |
+| `dsh_workflow_list` | Liệt kê mẫu workflow |
+| `dsh_workflow_plan` | Xem trước thứ tự bước và thay thế tham số (không dispatch) |
+| `dsh_workflow_start` | Bắt đầu một lần chạy (dispatch worker từng bước, ghi nhật ký) |
+| `dsh_workflow_status` | Đọc một lần chạy hoặc liệt kê tất cả |
+| `dsh_workflow_approve` | Phê duyệt lần chạy đang chờ |
+| `dsh_workflow_resume` | Tiếp tục lần chạy thất bại/đã hủy (chỉ các bước thất bại/bỏ qua) |
+| `dsh_workflow_cancel` | Hủy lần chạy |
+| `dsh_checkpoint_create` | Tạo checkpoint git để hoàn tác thay đổi của worker |
+| `dsh_checkpoint_list` | Liệt kê checkpoint |
+| `dsh_checkpoint_restore` | Khôi phục checkpoint (có kiểm tra bảo vệ) |
+| `dsh_checkpoint_remove` | Xóa bản ghi checkpoint và ref đã ghim |
+| `dsh_checkpoint_cleanup` | Dọn checkpoint cũ |
+| `dsh_schedule_save` | Lưu lịch dispatch định kỳ hoặc một lần |
+| `dsh_schedule_list` | Liệt kê lịch |
+| `dsh_schedule_delete` | Xóa lịch |
+| `dsh_schedule_toggle` | Bật/tắt lịch |
+| `dsh_schedule_tick` | Chạy ngay các lịch đến hạn |
 | `dsh_worker_status` | Tiến trình thời gian thực của mọi job (turn/bước/công cụ hiện tại/token) + cwd advisory locks |
 | `dsh_worker_result` | Lấy kết quả, có thể chỉ định `wait_seconds` để chờ |
 | `dsh_worker_cancel` | Hủy job được chỉ định, chấm dứt process runtime của nó |

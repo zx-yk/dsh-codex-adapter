@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Geçerli eklenti sürümü: <code data-adapter-version>0.2.19</code> &middot; DSH <code>0.2.2-rc.1+</code> ile test edildi</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Geçerli eklenti sürümü: <code data-adapter-version>0.2.20</code> &middot; DSH <code>0.2.2-rc.1+</code> ile test edildi</sub>
 </p>
 
 <p align="center">
@@ -335,6 +335,24 @@ Kaldırma: `node src/install/cli.mjs uninstall-grok`
 | `dsh_worker_worktree` | Bir deponun git worktree'lerini listele veya izole bir gönderimin oluşturduğunu kaldır |
 | `dsh_worker_continue` | Tamamlanmış bir worker'ı aynı oturumda sürdür |
 | `dsh_worker_probe` | Yapılandırılmış bir provider/modeli küçük bir istekle test et |
+| `dsh_workflow_save` | İş akışı şablonunu kaydet/güncelle (çok adımlı DAG, onay, devam) |
+| `dsh_workflow_list` | İş akışı şablonlarını listele |
+| `dsh_workflow_plan` | Adım sırasını ve argüman değişimini önizle (gönderim yok) |
+| `dsh_workflow_start` | Bir çalıştırma başlat (worker’ları adım adım gönder, kaydet) |
+| `dsh_workflow_status` | Bir çalıştırmayı oku veya tümünü listele |
+| `dsh_workflow_approve` | Bekleyen çalıştırmayı onayla |
+| `dsh_workflow_resume` | Başarısız/iptal edilmiş çalıştırmayı sürdür (yalnızca başarısız/atlanan adımlar) |
+| `dsh_workflow_cancel` | Çalıştırmayı iptal et |
+| `dsh_checkpoint_create` | Worker değişikliklerini geri almak için git kontrol noktası oluştur |
+| `dsh_checkpoint_list` | Kontrol noktalarını listele |
+| `dsh_checkpoint_restore` | Kontrol noktasını geri yükle (koruma kontrolleriyle) |
+| `dsh_checkpoint_remove` | Kontrol noktası kaydını ve sabitlenmiş ref’i sil |
+| `dsh_checkpoint_cleanup` | Eski kontrol noktalarını temizle |
+| `dsh_schedule_save` | Yinelenen veya tek seferlik gönderim zamanlaması kaydet |
+| `dsh_schedule_list` | Zamanlamaları listele |
+| `dsh_schedule_delete` | Zamanlamayı sil |
+| `dsh_schedule_toggle` | Zamanlamayı etkinleştir/devre dışı bırak |
+| `dsh_schedule_tick` | Vadesi gelen zamanlamaları şimdi çalıştır |
 | `dsh_worker_status` | Tüm işlerin gerçek zamanlı ilerlemesi (turn/step/geçerli araç/token) + cwd advisory lock'ları |
 | `dsh_worker_result` | Sonucu getirir, beklemek için `wait_seconds` belirtilebilir |
 | `dsh_worker_cancel` | Belirtilen işi iptal eder, runtime sürecini sonlandırır |

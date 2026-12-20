@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Version actuelle du plugin : <code data-adapter-version>0.2.19</code> &middot; Testé avec DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Version actuelle du plugin : <code data-adapter-version>0.2.20</code> &middot; Testé avec DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -335,6 +335,24 @@ Désinstallation : `node src/install/cli.mjs uninstall-grok`
 | `dsh_worker_worktree` | Lister les git worktrees d'un dépôt ou supprimer celui créé par un dispatch isolé |
 | `dsh_worker_continue` | Continuer un worker terminé dans la même session |
 | `dsh_worker_probe` | Tester un fournisseur/modèle configuré avec une requête minuscule |
+| `dsh_workflow_save` | Enregistrer/mettre à jour un modèle de workflow (DAG multi-étapes, approbation, reprise) |
+| `dsh_workflow_list` | Lister les modèles de workflow |
+| `dsh_workflow_plan` | Aperçu de l’ordre des étapes et des arguments (sans dispatch) |
+| `dsh_workflow_start` | Démarrer une exécution (dispatch des workers étape par étape, journal) |
+| `dsh_workflow_status` | Lire une exécution ou lister toutes les exécutions |
+| `dsh_workflow_approve` | Approuver une exécution en attente |
+| `dsh_workflow_resume` | Reprendre une exécution échouée/annulée (étapes échouées/ignorées seulement) |
+| `dsh_workflow_cancel` | Annuler une exécution |
+| `dsh_checkpoint_create` | Créer un checkpoint git pour annuler les changements du worker |
+| `dsh_checkpoint_list` | Lister les checkpoints |
+| `dsh_checkpoint_restore` | Restaurer un checkpoint (avec garde-fous) |
+| `dsh_checkpoint_remove` | Supprimer l’enregistrement et la ref épinglée |
+| `dsh_checkpoint_cleanup` | Nettoyer les anciens checkpoints |
+| `dsh_schedule_save` | Enregistrer une planification de dispatch récurrente ou unique |
+| `dsh_schedule_list` | Lister les planifications |
+| `dsh_schedule_delete` | Supprimer une planification |
+| `dsh_schedule_toggle` | Activer/désactiver une planification |
+| `dsh_schedule_tick` | Exécuter maintenant les planifications dues |
 | `dsh_worker_status` | Progression en temps réel de tous les jobs (turn/step/outil actuel/token) + verrous consultatifs cwd |
 | `dsh_worker_result` | Récupère le résultat, peut spécifier `wait_seconds` pour attendre |
 | `dsh_worker_cancel` | Annule le job spécifié et termine son processus runtime |

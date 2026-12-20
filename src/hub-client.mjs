@@ -43,17 +43,36 @@ export async function hubAvailable() {
 
 async function call(path, init) {
   const token = readHubToken();
-  const res = await fetch(`${apiBase()}${path}`, {
-    ...init,
-    ...(token ? { headers: { ...(init?.headers ?? {}), 'x-dsh-adapter-token': token } } : {}),
-  });
+  let res;
+  try {
+    res = await fetch(`${apiBase()}${path}`, {
+      ...init,
+      ...(token ? { headers: { ...(init?.headers ?? {}), 'x-dsh-adapter-token': token } } : {}),
+    });
+  } catch (err) {
+    // Network-level failure: the hub was unreachable before any job could
+    // start, so the caller can retry safely. Tag it for the MCP server.
+    const e = new Error(String(err?.message ?? err));
+    e.code = err?.code ?? err?.cause?.code ?? 'HUB_UNREACHABLE';
+    e.hub_unreachable = true;
+    throw e;
+  }
   const text = await res.text();
   let body;
   try { body = text === '' ? {} : JSON.parse(text); }
   catch {
-    throw new Error(`hub ${init?.method ?? 'GET'} ${path} → ${res.status} ${res.statusText}: ${text.slice(0, 200)}`);
+    const e = new Error(`hub ${init?.method ?? 'GET'} ${path} → ${res.status} ${res.statusText}: ${text.slice(0, 200)}`);
+    e.status = res.status;
+    // 401 = installation token stale (hub restarted); 404/5xx = ambiguous.
+    if (res.status === 401) e.hub_unreachable = true;
+    throw e;
   }
-  if (!res.ok || body.ok === false) throw new Error(body.error ?? `hub request failed (${res.status})`);
+  if (!res.ok || body.ok === false) {
+    const e = new Error(body.error ?? `hub request failed (${res.status})`);
+    e.status = res.status;
+    if (res.status === 401) e.hub_unreachable = true;
+    throw e;
+  }
   return body;
 }
 
@@ -130,4 +149,43 @@ export const hub = {
   events: (id, after = 0, waitSeconds = 0) => call(
     `/jobs/${safeId(id)}/events?after=${Math.max(0, Number(after) || 0)}&wait=${Math.max(0, Math.min(300, Number(waitSeconds) || 0))}`,
   ),
+  // Workflow templates + durable runs.
+  workflowTemplates: () => call('/workflows/templates').then((b) => b.templates),
+  workflowSaveTemplate: (template) => call('/workflows/templates', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(template),
+  }).then((b) => b.template),
+  workflowGetTemplate: (id) => call(`/workflows/templates/${encodeURIComponent(String(id))}`).then((b) => b.template),
+  workflowDeleteTemplate: (id) => call(`/workflows/templates/${encodeURIComponent(String(id))}`, { method: 'DELETE' }),
+  workflowPlan: (templateId, args) => call('/workflows/plan', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ template_id: templateId, args: args ?? {} }),
+  }).then((b) => b.plan),
+  workflowRuns: () => call('/workflows/runs').then((b) => b.runs),
+  workflowStart: (templateId, args, approved) => call('/workflows/runs', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ template_id: templateId, args: args ?? {}, approved: approved === true }),
+  }).then((b) => b.run),
+  workflowRun: (id) => call(`/workflows/runs/${encodeURIComponent(String(id))}`).then((b) => b.run),
+  workflowApprove: (id) => call(`/workflows/runs/${encodeURIComponent(String(id))}/approve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((b) => b.run),
+  workflowResume: (id) => call(`/workflows/runs/${encodeURIComponent(String(id))}/resume`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((b) => b.run),
+  workflowCancel: (id) => call(`/workflows/runs/${encodeURIComponent(String(id))}/cancel`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((b) => b.run),
+  // Git checkpoints.
+  checkpoints: (cwd) => call('/checkpoints' + (cwd ? `?cwd=${encodeURIComponent(cwd)}` : '')).then((b) => b.checkpoints),
+  checkpointCreate: (cwd, jobId) => call('/checkpoints', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cwd, ...(jobId ? { job_id: jobId } : {}) }),
+  }).then((b) => b.checkpoint),
+  checkpointGet: (id) => call(`/checkpoints/${encodeURIComponent(String(id))}`).then((b) => b.checkpoint),
+  checkpointRestore: (id, force) => call(`/checkpoints/${encodeURIComponent(String(id))}/restore`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ force: force === true }),
+  }),
+  checkpointRemove: (id) => call(`/checkpoints/${encodeURIComponent(String(id))}`, { method: 'DELETE' }),
+  checkpointCleanup: (maxAgeDays, max) => call('/checkpoints/cleanup', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ max_age_days: maxAgeDays, max }),
+  }),
+  // Periodic dispatch schedules.
+  schedules: () => call('/schedules').then((b) => b.schedules),
+  scheduleGet: (id) => call(`/schedules/${encodeURIComponent(String(id))}`).then((b) => b.schedule),
+  scheduleSave: (input) => call('/schedules', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }).then((b) => b.schedule),
+  scheduleRemove: (id) => call(`/schedules/${encodeURIComponent(String(id))}`, { method: 'DELETE' }),
+  scheduleEnable: (id) => call(`/schedules/${encodeURIComponent(String(id))}/enable`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((b) => b.schedule),
+  scheduleDisable: (id) => call(`/schedules/${encodeURIComponent(String(id))}/disable`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((b) => b.schedule),
+  scheduleTick: () => call('/schedules/tick', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }),
 };

@@ -402,3 +402,42 @@ export function dueProcProbes(
   }
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// P0/P1/P2 metadata: compact renderers for the job row / expanded panel.
+
+/** "1.2k/3.4k tok · 12 calls · 4 steps" cap summary, or empty when unset. */
+export function budgetSummary(budget: any): string {
+  if (!budget || typeof budget !== "object") return "";
+  const parts: string[] = [];
+  if (Number.isFinite(Number(budget.tokens)) && Number(budget.tokens) > 0) parts.push(`${Number(budget.tokens)} tok`);
+  if (Number.isFinite(Number(budget.tool_calls)) && Number(budget.tool_calls) > 0) parts.push(`${Number(budget.tool_calls)} calls`);
+  if (Number.isFinite(Number(budget.max_steps)) && Number(budget.max_steps) > 0) parts.push(`${Number(budget.max_steps)} steps`);
+  return parts.join(" · ");
+}
+
+/** "role · worktree branch" chips for a job row, joined by " · ". */
+export function jobMetaChips(job: any): string[] {
+  const chips: string[] = [];
+  if (job?.role === "reviewer") chips.push("reviewer");
+  if (job?.worktree?.branch) chips.push("wt:" + String(job.worktree.branch));
+  if (job?.changed_files?.files?.length) chips.push(`${job.changed_files.files.length} files`);
+  return chips;
+}
+
+/** Count of changed files from a workspaceChanges summary (0 when absent). */
+export function changedFileCount(job: any): number {
+  const files = job?.changed_files?.files;
+  return Array.isArray(files) ? files.length : 0;
+}
+
+/** Delivery-ledger summary: delivered / pending / refused counts. */
+export function messageLedgerSummary(job: any): string {
+  const m = job?.messages;
+  if (!m || typeof m !== "object") return "";
+  const d = Number(m.delivered) || 0;
+  const p = Number(m.pending) || 0;
+  const r = Number(m.refused) || 0;
+  if (d + p + r === 0) return "";
+  return `${d} delivered · ${p} pending · ${r} refused`;
+}

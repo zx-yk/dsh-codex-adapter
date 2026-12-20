@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; เวอร์ชันปลั๊กอินปัจจุบัน: <code data-adapter-version>0.2.19</code> &middot; ทดสอบกับ DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; เวอร์ชันปลั๊กอินปัจจุบัน: <code data-adapter-version>0.2.20</code> &middot; ทดสอบกับ DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -335,6 +335,24 @@ node src/install/cli.mjs grok
 | `dsh_worker_worktree` | แสดงรายการ git worktree ของ repo หรือลบอันที่สร้างโดยการ dispatch แบบแยก |
 | `dsh_worker_continue` | ทำต่อ worker ที่เสร็จแล้วในเซสชันเดียวกัน |
 | `dsh_worker_probe` | ทดสอบ provider/model ที่ตั้งค่าไว้ด้วยคำขอขนาดเล็ก |
+| `dsh_workflow_save` | บันทึก/อัปเดตเทมเพลต workflow (DAG หลายขั้นตอน การอนุมัติ และการทำต่อ) |
+| `dsh_workflow_list` | แสดงรายการเทมเพลต workflow |
+| `dsh_workflow_plan` | ดูตัวอย่างลำดับขั้นตอนและการแทนที่อาร์กิวเมนต์ (ไม่ dispatch) |
+| `dsh_workflow_start` | เริ่มรัน workflow (dispatch worker ทีละขั้นและบันทึก) |
+| `dsh_workflow_status` | อ่านการรันหรือแสดงรายการทั้งหมด |
+| `dsh_workflow_approve` | อนุมัติการรันที่รออยู่ |
+| `dsh_workflow_resume` | รันต่อจากที่ล้มเหลว/ยกเลิก (เฉพาะขั้นที่ล้มเหลว/ข้าม) |
+| `dsh_workflow_cancel` | ยกเลิกการรัน |
+| `dsh_checkpoint_create` | สร้าง git checkpoint เพื่อย้อนการเปลี่ยนแปลงของ worker |
+| `dsh_checkpoint_list` | แสดงรายการ checkpoint |
+| `dsh_checkpoint_restore` | กู้คืน checkpoint (พร้อมการป้องกัน) |
+| `dsh_checkpoint_remove` | ลบบันทึก checkpoint และ pinned ref |
+| `dsh_checkpoint_cleanup` | ล้าง checkpoint เก่า |
+| `dsh_schedule_save` | บันทึกตาราง dispatch แบบซ้ำหรือครั้งเดียว |
+| `dsh_schedule_list` | แสดงรายการตาราง |
+| `dsh_schedule_delete` | ลบตาราง |
+| `dsh_schedule_toggle` | เปิด/ปิดตาราง |
+| `dsh_schedule_tick` | รันตารางที่ครบกำหนดตอนนี้ |
 | `dsh_worker_status` | ความคืบหน้าแบบเรียลไทม์ของทุก job (turn/step/tool ปัจจุบัน/token) + cwd advisory locks |
 | `dsh_worker_result` | ดึงผลลัพธ์ ระบุ `wait_seconds` เพื่อรอได้ |
 | `dsh_worker_cancel` | ยกเลิก job ที่ระบุ พร้อมยุติ runtime process ของมัน |

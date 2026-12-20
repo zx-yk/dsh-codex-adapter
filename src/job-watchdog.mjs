@@ -4,6 +4,8 @@
 // safety net: a hard runtime cap and a no-progress cap, both evaluated
 // independently of what the tool is doing.
 
+import { costBudgetProblem } from './cost-budget.mjs';
+
 export const DEFAULT_STALL_SECONDS = 600;
 
 /**
@@ -37,7 +39,7 @@ export function jobProblem(job, now, stallSeconds = DEFAULT_STALL_SECONDS) {
  * @param {{status?: string, tokens?: {input?: number, output?: number, reasoning?: number}, toolCalls?: number, step?: number, budget?: {tokens?: number, tool_calls?: number, max_steps?: number}}} job
  * @returns {{kind: string, reason: string} | null}
  */
-export function budgetProblem(job) {
+export function budgetProblem(job, prices) {
   if (!job || job.status !== 'running') return null;
   const budget = job.budget ?? {};
   const tokensCap = Number(budget.tokens) > 0 ? Number(budget.tokens) : 0;
@@ -54,6 +56,8 @@ export function budgetProblem(job) {
   if (stepsCap > 0 && (Number(job.step) || 0) >= stepsCap) {
     return { kind: 'budget', reason: `step budget exceeded: ${job.step} of ${stepsCap} steps` };
   }
+  const cost = costBudgetProblem(job, prices);
+  if (cost) return cost;
   return null;
 }
 

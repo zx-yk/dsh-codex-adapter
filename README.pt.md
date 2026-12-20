@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Versão atual do plugin: <code data-adapter-version>0.2.19</code> &middot; Testado com DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Versão atual do plugin: <code data-adapter-version>0.2.20</code> &middot; Testado com DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -335,6 +335,24 @@ Desinstalar: `node src/install/cli.mjs uninstall-grok`
 | `dsh_worker_worktree` | Listar os git worktrees de um repositório ou remover um criado por um dispatch isolado |
 | `dsh_worker_continue` | Continuar um worker concluído na mesma sessão |
 | `dsh_worker_probe` | Testar um provider/model configurado com uma requisição mínima |
+| `dsh_workflow_save` | Salvar/atualizar um modelo de workflow (DAG multi-etapas, aprovação, retomada) |
+| `dsh_workflow_list` | Listar modelos de workflow |
+| `dsh_workflow_plan` | Pré-visualizar a ordem das etapas e substituição de argumentos (sem dispatch) |
+| `dsh_workflow_start` | Iniciar uma execução (despacha workers etapa a etapa, registra) |
+| `dsh_workflow_status` | Ler uma execução ou listar todas |
+| `dsh_workflow_approve` | Aprovar uma execução aguardando |
+| `dsh_workflow_resume` | Retomar execução falha/cancelada (apenas etapas falhas/puladas) |
+| `dsh_workflow_cancel` | Cancelar uma execução |
+| `dsh_checkpoint_create` | Criar um checkpoint git para reverter mudanças do worker |
+| `dsh_checkpoint_list` | Listar checkpoints |
+| `dsh_checkpoint_restore` | Restaurar um checkpoint (com proteções) |
+| `dsh_checkpoint_remove` | Remover o registro e a ref fixada |
+| `dsh_checkpoint_cleanup` | Limpar checkpoints antigos |
+| `dsh_schedule_save` | Salvar um agendamento de dispatch recorrente ou único |
+| `dsh_schedule_list` | Listar agendamentos |
+| `dsh_schedule_delete` | Excluir um agendamento |
+| `dsh_schedule_toggle` | Ativar/desativar um agendamento |
+| `dsh_schedule_tick` | Executar agora os agendamentos vencidos |
 | `dsh_worker_status` | Progresso em tempo real de todos os jobs (turn/step/ferramenta atual/token) + bloqueios consultivos de cwd |
 | `dsh_worker_result` | Busca o resultado; pode especificar `wait_seconds` para aguardar |
 | `dsh_worker_cancel` | Cancela o job especificado e encerra o processo do runtime |

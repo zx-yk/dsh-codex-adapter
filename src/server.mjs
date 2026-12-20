@@ -16,12 +16,13 @@ import { detectOrchestrator } from './process-info.mjs';
 import { prepareSandboxTemp } from './sandbox-temp.mjs';
 import { readHistory, historyStats } from './history.mjs';
 import { roleProblem, cliOptionProblem } from './dispatch-policy.mjs';
+import { dispatchFailure, classifyHubError } from './resilience.mjs';
 
 // A custom TEMP without inheritable FullControl breaks every sandboxed command;
 // switch to the plugin's own directory before any dispatch.
 const sandboxTemp = prepareSandboxTemp();
 
-const server = new McpServer({ name: 'dsh-adapter', version: '0.2.19' });
+const server = new McpServer({ name: 'dsh-adapter', version: '0.2.20' });
 
 const tierSchema = z.enum(['flash', 'pro']).optional().describe('Worker model tier. flash = mechanical, well-scoped work (single-file edits, lookups, formatting); pro = multi-file changes, debugging, design judgment. Omit to use the session default. Ignored when worker= is set.');
 const effortSchema = z.enum(['off', 'high', 'max']).optional().describe('Reasoning effort for the worker. Omit to use the session default. With worker= it only applies when passed explicitly and the profile supports it (agy maps to low/medium/high).');
@@ -34,7 +35,8 @@ const budgetSchema = z.object({
   tokens: z.number().int().positive().optional().describe('Cap on total input+output tokens for this job'),
   tool_calls: z.number().int().positive().optional().describe('Cap on tool calls for this job'),
   max_steps: z.number().int().positive().optional().describe('Cap on agent steps (one model call plus its tools) for this job'),
-}).optional().describe('Optional hard caps for this job: {tokens?, tool_calls?, max_steps?}. Omitted = no budget cap (timeout/stall rules still apply).');
+  usd: z.number().positive().optional().describe('Cap on estimated USD spend (uses the configurable price table; unpriced routes never trip it)'),
+}).optional().describe('Optional hard caps for this job: {tokens?, tool_calls?, max_steps?, usd?}. Omitted = no budget cap (timeout/stall rules still apply).');
 const isolationSchema = z.enum(['shared', 'worktree']).optional().describe('Workspace isolation: shared (default) uses cwd directly under the cwd lock; worktree creates a fresh git worktree + branch for this worker (requires a git checkout with at least one commit) and reports it in the job view. The worktree is left in place for you to merge or discard. Supported for DSH dispatches only; external CLI workers (worker=...) refuse it.');
 const idempotencyKeySchema = z.string().min(1).max(200).optional().describe('Optional deduplication key: retrying a dispatch with the same key returns the original job instead of starting a second writer.');
 // Worker role: reviewer runs read-only (host sandbox read-only + write tools denied).
@@ -401,7 +403,10 @@ server.registerTool('dsh_run_worker', {
       } catch (err) {
         lock.release();
         dropWorktree();
-        throw err;
+        // Network resilience contract: tell the caller whether a retry is
+        // safe (hub unreachable before any job started) or ambiguous (the
+        // request may have been accepted; retry with idempotency_key).
+        return { refusal: text(dispatchFailure(err, { idempotencyKey: idempotency_key })) };
       }
       // The hub client slices this wait internally; a single request that
       // waits minutes would be cut by undici's 300 s header timeout and
@@ -417,8 +422,8 @@ server.registerTool('dsh_run_worker', {
         if (err?.code === 'ABORTED_WAIT') return { view: { ...spawned, detached: true, note: 'the caller cancelled the wait; the worker is still running — poll dsh_worker_result or stop it with dsh_worker_cancel' } };
         // The worker did start; losing its id to a transient poll failure
         // would orphan a running job. Return the spawn claim plus the error.
-        const message = String(err?.message ?? err);
-        return { view: { ...spawned, note: `spawned, but the status poll failed: ${message}; poll with dsh_worker_result`, poll_error: message } };
+        const failure = dispatchFailure(err, { jobId: spawned.id, idempotencyKey: idempotency_key });
+        return { view: { ...spawned, ...failure, note: `spawned (job ${spawned.id}), but the status poll failed: ${failure.error}; poll with dsh_worker_result`, poll_error: failure.error } };
       }
       attachOrigin(got, spawned.id);
       if (hubViewTerminal(got)) releaseCwdLockByJobId(spawned.id);
@@ -640,7 +645,7 @@ server.registerTool('dsh_spawn_worker', {
     } catch (err) {
       lock.release();
       dropWorktree();
-      throw err;
+      return text(dispatchFailure(err, { idempotencyKey: idempotency_key }));
     }
     attachOrigin(spawned, spawned.id);
     return text({ ...spawned, ...(usedOurWorktree && isolated.worktree !== undefined ? { worktree: isolated.worktree } : {}) });
@@ -906,6 +911,243 @@ server.registerTool('dsh_worker_cancel', {
   }
   if (!getJob(job_id)) return text({ error: `no such job: ${job_id}` });
   return text(jobView(await cancelJob(job_id), { withResult: true }));
+});
+
+// ---------------------------------------------------------------------------
+// Workflow templates (durable multi-step recipes)
+// ---------------------------------------------------------------------------
+
+server.registerTool('dsh_workflow_save', {
+  title: 'Save a workflow template',
+  description: 'Create or update a durable workflow template: a small DAG of worker steps. Each step has an id, a task (may use {{arg}} placeholders), optional depends_on, tier/effort/cwd/timeout_seconds. A template with require_approval=true parks runs until dsh_workflow_approve is called. Requires the hub.',
+  inputSchema: {
+    template: z.object({
+      id: z.string().optional(),
+      name: z.string(),
+      description: z.string().optional(),
+      require_approval: z.boolean().optional(),
+      steps: z.array(z.object({
+        id: z.string(),
+        task: z.string(),
+        depends_on: z.array(z.string()).optional(),
+        tier: z.enum(['flash', 'pro']).optional(),
+        effort: z.enum(['off', 'high', 'max']).optional(),
+        cwd: z.string().optional(),
+        timeout_seconds: z.number().int().positive().max(7200).optional(),
+        role: z.enum(['developer', 'reviewer']).optional(),
+        isolation: z.enum(['shared', 'worktree']).optional(),
+        budget: budgetSchema,
+      })).min(1),
+    }),
+  },
+}, async ({ template }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.workflowSaveTemplate(template)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_workflow_list', {
+  title: 'List workflow templates',
+  description: 'List saved workflow templates. Requires the hub.',
+  inputSchema: {},
+}, async () => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  return text(await hub.workflowTemplates().catch((e) => ({ error: e.message })));
+});
+
+server.registerTool('dsh_workflow_plan', {
+  title: 'Plan a workflow run',
+  description: 'Return the topological step order and arg-resolved step definitions for a template without dispatching anything. Requires the hub.',
+  inputSchema: { template_id: z.string(), args: z.record(z.any()).optional() },
+}, async ({ template_id, args }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.workflowPlan(template_id, args)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_workflow_start', {
+  title: 'Start a workflow run',
+  description: 'Execute a workflow template step by step in dependency order (each step is a hub worker job). Returns the run journal with per-step status/job_id/result. If the template requires approval and approved is not true, the run parks in awaiting_approval without dispatching; call dsh_workflow_approve. A failed step skips its dependents; dsh_workflow_resume re-runs only failed/skipped steps. Requires the hub.',
+  inputSchema: {
+    template_id: z.string(),
+    args: z.record(z.any()).optional(),
+    approved: z.boolean().optional(),
+  },
+}, async ({ template_id, args, approved }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.workflowStart(template_id, args, approved === true)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_workflow_status', {
+  title: 'Workflow run status',
+  description: 'Read a workflow run journal by id, or list all runs when run_id is omitted. Requires the hub.',
+  inputSchema: { run_id: z.string().optional() },
+}, async ({ run_id }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try {
+    if (run_id) {
+      const run = await hub.workflowRun(run_id);
+      return text(run ?? { error: 'no such run: ' + run_id });
+    }
+    return text(await hub.workflowRuns());
+  } catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_workflow_approve', {
+  title: 'Approve a parked workflow run',
+  description: 'Approve an awaiting_approval workflow run and execute its steps. Requires the hub.',
+  inputSchema: { run_id: z.string() },
+}, async ({ run_id }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.workflowApprove(run_id)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_workflow_resume', {
+  title: 'Resume a failed workflow run',
+  description: 'Resume a failed or cancelled workflow run: finished steps are kept, failed/skipped steps are reset and re-run. Requires the hub.',
+  inputSchema: { run_id: z.string() },
+}, async ({ run_id }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.workflowResume(run_id)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_workflow_cancel', {
+  title: 'Cancel a workflow run',
+  description: 'Cancel a running workflow run: its active job is cancelled and pending steps are skipped. Requires the hub.',
+  inputSchema: { run_id: z.string() },
+}, async ({ run_id }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.workflowCancel(run_id)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+// ---------------------------------------------------------------------------
+// Git file checkpoints
+// ---------------------------------------------------------------------------
+
+server.registerTool('dsh_checkpoint_create', {
+  title: 'Create a git checkpoint',
+  description: 'Snapshot the working tree of a git repository (tracked changes via git stash create, plus the untracked file list) so a worker run can be rolled back. Returns a checkpoint id; restore it with dsh_checkpoint_restore. Requires the hub.',
+  inputSchema: {
+    cwd: z.string().describe('Repository directory (or a subdirectory) to snapshot'),
+    job_id: z.string().optional().describe('Optional worker job id to associate'),
+  },
+}, async ({ cwd, job_id }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.checkpointCreate(resolveWorkerCwd(cwd), job_id)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_checkpoint_list', {
+  title: 'List git checkpoints',
+  description: 'List saved checkpoints, optionally filtered to one repository cwd. Requires the hub.',
+  inputSchema: { cwd: z.string().optional() },
+}, async ({ cwd }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  return text(await hub.checkpoints(cwd ? resolveWorkerCwd(cwd) : undefined).catch((e) => ({ error: e.message })));
+});
+
+server.registerTool('dsh_checkpoint_restore', {
+  title: 'Restore a git checkpoint',
+  description: 'Roll a repository back to a checkpoint: tracked files return to the snapshot, untracked files added since are removed, pre-existing untracked files are kept. Refuses while a git operation is in progress and when HEAD moved (pass force to reset HEAD back to the snapshot). Requires the hub.',
+  inputSchema: { checkpoint_id: z.string(), force: z.boolean().optional() },
+}, async ({ checkpoint_id, force }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.checkpointRestore(checkpoint_id, force === true)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_checkpoint_remove', {
+  title: 'Remove a git checkpoint',
+  description: 'Delete a checkpoint record and its pinned git ref (does not touch the working tree). Requires the hub.',
+  inputSchema: { checkpoint_id: z.string() },
+}, async ({ checkpoint_id }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.checkpointRemove(checkpoint_id)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_checkpoint_cleanup', {
+  title: 'Clean up old git checkpoints',
+  description: 'Remove checkpoints older than max_age_days (default 14) and keep at most max (default 50) newest. Requires the hub.',
+  inputSchema: {
+    max_age_days: z.number().int().positive().optional(),
+    max: z.number().int().positive().optional(),
+  },
+}, async ({ max_age_days, max }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.checkpointCleanup(max_age_days, max)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+// ---------------------------------------------------------------------------
+// Periodic dispatch schedules (durable; evaluated by the hub watchdog tick)
+// ---------------------------------------------------------------------------
+
+server.registerTool('dsh_schedule_save', {
+  title: 'Create or update a dispatch schedule',
+  description: 'Create or update a durable schedule that dispatches a worker job automatically: kind=interval with interval_seconds >= 60 (recurring) or kind=once with an ISO `at` timestamp. Persisted by the hub and evaluated on its watchdog tick. Requires the hub.',
+  inputSchema: {
+    id: z.string().optional().describe('Existing schedule id to update; omit to create'),
+    name: z.string().describe('Human-readable schedule name'),
+    task: z.string().describe('Task text for each dispatched worker job'),
+    kind: z.enum(['interval', 'once']).optional().describe('interval (default) or once'),
+    interval_seconds: z.number().int().min(60).optional().describe('Recurring interval in seconds (>= 60)'),
+    at: z.string().optional().describe('ISO timestamp for kind=once'),
+    cwd: z.string().optional(),
+    tier: z.enum(['flash', 'pro']).optional(),
+    effort: z.enum(['off', 'high', 'max']).optional(),
+    role: z.enum(['developer', 'reviewer']).optional(),
+    budget: budgetSchema,
+    enabled: z.boolean().optional(),
+  },
+}, async (args) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.scheduleSave(args)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_schedule_list', {
+  title: 'List dispatch schedules',
+  description: 'List durable dispatch schedules with their next/last run and status. Requires the hub.',
+  inputSchema: {},
+}, async () => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text({ schedules: await hub.schedules() }); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_schedule_delete', {
+  title: 'Delete a dispatch schedule',
+  description: 'Delete a durable dispatch schedule by id. Requires the hub.',
+  inputSchema: { schedule_id: z.string() },
+}, async ({ schedule_id }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.scheduleRemove(schedule_id)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_schedule_toggle', {
+  title: 'Enable or disable a dispatch schedule',
+  description: 'Enable or disable a durable dispatch schedule without deleting it. Requires the hub.',
+  inputSchema: { schedule_id: z.string(), enabled: z.boolean() },
+}, async ({ schedule_id, enabled }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.scheduleToggle(schedule_id, enabled)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_schedule_tick', {
+  title: 'Run due dispatch schedules now',
+  description: 'Evaluate all enabled schedules and dispatch every one that is due right now. Normally the hub watchdog runs this automatically; call it to run due schedules immediately. Requires the hub.',
+  inputSchema: {},
+}, async () => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.scheduleTick()); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
 });
 
 await server.connect(new StdioServerTransport());

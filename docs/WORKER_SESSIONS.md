@@ -19,6 +19,24 @@ surface lets an orchestrator follow, steer, continue and inspect that session.
 | `dsh_worker_worktree` | List a repository's git worktrees, or remove one created by an isolated dispatch |
 | `dsh_worker_continue` | Continue a **settled** job in the same session |
 | `dsh_worker_cancel` | Cancel and release the workspace lock |
+| `dsh_schedule_save` | Create or update a durable dispatch schedule (interval or once) |
+| `dsh_schedule_list` | List dispatch schedules with next/last run and status |
+| `dsh_schedule_delete` | Delete a dispatch schedule |
+| `dsh_schedule_toggle` | Enable or disable a dispatch schedule |
+| `dsh_schedule_tick` | Run due dispatch schedules immediately |
+| `dsh_workflow_save` | Save a reusable workflow template (a small step DAG) |
+| `dsh_workflow_list` | List saved workflow templates |
+| `dsh_workflow_plan` | Show the resolved step order for a template without dispatching |
+| `dsh_workflow_start` | Start a workflow run (parks for approval when required) |
+| `dsh_workflow_status` | Read a workflow run journal |
+| `dsh_workflow_approve` | Approve a parked workflow run and execute it |
+| `dsh_workflow_resume` | Resume a failed workflow run, re-running only failed/skipped steps |
+| `dsh_workflow_cancel` | Cancel a running workflow run |
+| `dsh_checkpoint_create` | Snapshot a git repo (tracked + untracked) before a worker runs |
+| `dsh_checkpoint_list` | List saved checkpoints |
+| `dsh_checkpoint_restore` | Roll the repo back to a checkpoint |
+| `dsh_checkpoint_remove` | Remove a checkpoint and its pinned ref |
+| `dsh_checkpoint_cleanup` | Prune old checkpoints by age and count |
 
 ## Message delivery ledger and queue mode
 

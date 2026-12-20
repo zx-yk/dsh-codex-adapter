@@ -7,7 +7,7 @@ import { createPortal } from 'react-dom';
 import { persistConfigPatch } from './config-save.mjs';
 import { historyStatItems } from './history-view.mjs';
 
-import { reconcileGhosts, displayJobs, groupJobs, workspaceKey, basenameOf, abbrevPath, workspaceLocks, lockBadgeOf, statusInfoOf, ghostPidOf, procBadgeOf, dueProcProbes } from './jobs-view';
+import { reconcileGhosts, displayJobs, groupJobs, workspaceKey, basenameOf, abbrevPath, workspaceLocks, lockBadgeOf, statusInfoOf, ghostPidOf, procBadgeOf, dueProcProbes, budgetSummary, jobMetaChips, messageLedgerSummary } from './jobs-view';
 
 // Build-time snapshot of the worker-profile registry — the same descriptors
 // dsh_worker_config returns as worker_profiles (name / backend / label /
@@ -178,7 +178,9 @@ const COPY = {
     stalledTip: (last: string) => last ? `超过 120 秒无输出（上次输出 ${last} 前），进程仍存活；长时间工具调用可能误报` : '超过 120 秒无输出，进程仍存活；长时间工具调用可能误报',
     quiet: (d: string) => `静默 ${d}`,
     quietTip: (tool: string) => `超过 120 秒没有新事件${tool ? `（最后工具：${tool}）` : ''}；无进度超过 stall_timeout_seconds 后会被自动判为失败`,
+    jobMetaTitle: '任务元数据', budgetLabel: '预算', roleLabel: '角色', worktreeLabel: '工作树', changedLabel: '变更文件', ledgerLabel: '消息投递',
     col: { id: '任务', source: '来源', tier: '档位', status: '状态', progress: '进度', tokens: 'tokens ⇅', task: '内容' },
+    metaRole: '角色', metaBudget: '预算', metaWorktree: 'worktree', metaChanged: '改动文件', metaMessages: '消息台账',
     working: '处理中…',
     tips: {
       claude: {
@@ -287,7 +289,9 @@ const COPY = {
     stalledTip: (last: string) => last ? `No output for 120s (last output ${last} ago); the process is still alive — long tool runs can false-positive` : 'No output for 120s; the process is still alive — long tool runs can false-positive',
     quiet: (d: string) => `quiet ${d}`,
     quietTip: (tool: string) => `No new session event for 120s${tool ? ` (last tool: ${tool})` : ''}; jobs with no progress beyond stall_timeout_seconds are failed automatically`,
+    jobMetaTitle: 'Job metadata', budgetLabel: 'Budget', roleLabel: 'Role', worktreeLabel: 'Worktree', changedLabel: 'Changed files', ledgerLabel: 'Message delivery',
     col: { id: 'job', source: 'source', tier: 'tier', status: 'status', progress: 'progress', tokens: 'tokens ⇅', task: 'task' },
+    metaRole: 'role', metaBudget: 'budget', metaWorktree: 'worktree', metaChanged: 'changed files', metaMessages: 'message ledger',
     working: 'Working…',
     tips: {
       claude: {
@@ -1119,6 +1123,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
             <div style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.45, fontSize: 12.5 }}>
               {job.task}
+              {jobMetaChips(job).map((c: string) => <span key={c} style={{ marginLeft: 6, fontSize: 10.5, opacity: 0.6 }}>{c}</span>)}
               {job.status === 'needs_input' && <div style={{ whiteSpace: 'normal', color: '#d29922', marginTop: 4 }}>{(job.questions ?? []).map((q: any) => q.question).join(' · ')}</div>}
             </div>
             {pb && (
@@ -1141,6 +1146,15 @@ function WorkersPanel({ ctx }: { ctx: any }) {
       {expanded && (
         <tr>
           <td colSpan={7} style={{ ...S.tight, background: 'rgba(128,128,128,0.045)', padding: '8px 10px' }}>
+            {(job.role === 'reviewer' || job.worktree || job.budget || job.changed_files || (job.messages && (job.messages.delivered || job.messages.pending || job.messages.refused))) && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6, fontSize: 11.5 }}>
+                {job.role === 'reviewer' && <span style={S.chip(true)}>{copy.metaRole}: reviewer</span>}
+                {job.worktree?.branch && <span style={S.chip(true)} title={job.worktree.path}>{copy.metaWorktree}: {job.worktree.branch}</span>}
+                {job.budget && budgetSummary(job.budget) && <span style={S.chip(false)}>{copy.metaBudget}: {budgetSummary(job.budget)}</span>}
+                {job.changed_files?.files?.length ? <span style={S.chip(false)}>{copy.metaChanged}: {job.changed_files.files.length}</span> : null}
+                {messageLedgerSummary(job) && <span style={S.chip(false)}>{copy.metaMessages}: {messageLedgerSummary(job)}</span>}
+              </div>
+            )}
             <div style={{ fontSize: 11.5, opacity: 0.75, marginBottom: 6 }}>
               {copy.eventsTitle} · {copy.eventsMeta(job)}
             </div>
