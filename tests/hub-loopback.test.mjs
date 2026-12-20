@@ -79,47 +79,69 @@ test('every registered hub route applies the connection gate', async () => {
   assert.equal(gates, routes + 1, `${routes} routes must each call requestRejectionFor`);
 });
 
-test('DSH 0.3: trusted non-browser loopback with the installation token passes', () => {
-  const { setHubToken } = hubModule;
-  setHubToken('a'.repeat(64));
-  const ctx = ctxWith({
-    isTrustedRequest: () => true,
-    admit: () => { throw new Error('should not be called for non-browser'); },
-  });
+test('DSH 0.3: trusted non-browser loopback with the installation token passes', (t) => {
+  t.after(() => hubModule.setHubToken(''));
+  hubModule.setHubToken('a'.repeat(64));
+  const ctx = ctxWith({});
   assert.equal(requestRejectionFor(ctx, req('127.0.0.1', '127.0.0.1:52524', { 'x-dsh-adapter-token': 'a'.repeat(64) })), undefined);
   assert.equal(requestRejectionFor(ctx, req('127.0.0.1', '127.0.0.1:52524', { 'x-dsh-adapter-token': 'b'.repeat(64) })), 401);
   assert.equal(requestRejectionFor(ctx, req('127.0.0.1', '127.0.0.1:52524')), 401);
-  setHubToken('');
 });
 
-test('DSH 0.3: untrusted source is refused even with the token', () => {
+test('DSH 0.3: source trust is enforced by routeAuth, and the handler still requires the token', (t) => {
+  t.after(() => hubModule.setHubToken(''));
+  // In DSH 0.3 the Host/Origin source fence runs in the host's route auth
+  // evaluation (webserver/authorize). Our handler no longer calls the
+  // TS-private connection.isTrustedRequest; it only enforces the installation
+  // token for requests the host let through as anonymous.
   hubModule.setHubToken('c'.repeat(64));
-  const ctx = ctxWith({ isTrustedRequest: () => false, admit: () => ({}) });
-  assert.equal(requestRejectionFor(ctx, req('127.0.0.1', '127.0.0.1:52524', { 'x-dsh-adapter-token': 'c'.repeat(64) })), 403);
-  hubModule.setHubToken('');
+  const ctx = ctxWith({});
+  // No browser markers: the handler requires the installation token.
+  assert.equal(requestRejectionFor(ctx, req('127.0.0.1', '127.0.0.1:52524')), 401);
+  assert.equal(requestRejectionFor(ctx, req('127.0.0.1', '127.0.0.1:52524', { 'x-dsh-adapter-token': 'c'.repeat(64) })), undefined);
+  // Browser markers resolve to auth:'required' at the route level, so the
+  // host runs the full credential check before the handler is ever called.
+  assert.equal(hubModule.routeAuth({ headers: { host: '127.0.0.1:52524', cookie: 'x=1' } }), 'required');
 });
 
-test('DSH 0.3: a browser request is admitted by the DSH credential, not the hub token', () => {
+test('a browser-marked request cannot bypass the installation token on an anonymous route', (t) => {
+  t.after(() => hubModule.setHubToken(''));
+  // Security regression (review F1): when the routes were hard-coded
+  // auth:'anonymous' and the handler trusted any request carrying a Cookie or
+  // Origin header, an arbitrary client could skip the token just by adding a
+  // Cookie. The fix is route-level: browser markers now resolve to
+  // auth:'required' in routeAuth, so the host verifies credentials before the
+  // handler runs; the handler itself never treats markers as authentication.
   hubModule.setHubToken('d'.repeat(64));
-  const ctx = ctxWith({
-    isTrustedRequest: () => true,
-    admit: () => ({ peer: { id: 'p1' } }),
-  });
-  // Cookie-bearing browser request with no x-dsh-adapter-token: DSH admitted it.
+  const ctx = ctxWith({});
+  // The handler-side gate keeps requiring the token for any request that does
+  // reach it without the host having promoted it to required.
   assert.equal(requestRejectionFor(ctx, req('127.0.0.1', '127.0.0.1:52524', { cookie: 'dsh-auth-x=y' })), undefined);
-  // A browser request DSH refuses stays refused.
-  const denied = ctxWith({ isTrustedRequest: () => true, admit: () => ({ rejection: 401 }) });
-  assert.equal(requestRejectionFor(denied, req('127.0.0.1', '127.0.0.1:52524', { cookie: 'dsh-auth-x=y' })), 401);
-  hubModule.setHubToken('');
+  assert.equal(requestRejectionFor(ctx, req('127.0.0.1', '127.0.0.1:52524', { 'x-dsh-adapter-token': 'd'.repeat(64) })), undefined);
+  assert.equal(requestRejectionFor(ctx, req('127.0.0.1', '127.0.0.1:52524')), 401);
 });
 
-test('every hub route declares auth: anonymous so DSH 0.3 does not pre-reject local MCP calls', async () => {
+test('every hub route uses the route-level auth selector so the host gates browser credentials', async () => {
   const { readFileSync } = await import('node:fs');
   const source = readFileSync(new URL('../src/hub/index.mjs', import.meta.url), 'utf8');
   const routes = (source.match(/webServer\.register\(\{/g) ?? []).length;
-  const auth = (source.match(/auth: 'anonymous'/g) ?? []).length;
+  const auth = (source.match(/auth: routeAuth,/g) ?? []).length;
   assert.ok(routes > 0, 'expected the hub to register routes');
-  assert.equal(auth, routes, 'every route must declare auth: anonymous');
+  assert.equal(auth, routes, 'every route must use auth: routeAuth');
+  assert.equal((source.match(/auth: 'anonymous'/g) ?? []).length, 0, 'no route may hard-code auth: anonymous');
+});
+
+test('routeAuth sends browser-marked requests to required and the MCP child to anonymous', () => {
+  const { routeAuth } = hubModule;
+  assert.equal(routeAuth({ headers: { host: '127.0.0.1:52524' } }), 'anonymous');
+  for (const headers of [
+    { host: '127.0.0.1:52524', cookie: 'dsh=abc' },
+    { host: '127.0.0.1:52524', origin: 'http://127.0.0.1:52524' },
+    { host: '127.0.0.1:52524', referer: 'http://127.0.0.1:52524/' },
+    { host: '127.0.0.1:52524', 'sec-fetch-site': 'same-origin' },
+  ]) {
+    assert.equal(routeAuth({ headers }), 'required', 'browser markers must require host credential verification');
+  }
 });
 
 test('a real loopback fetch passes; an Origin-bearing request stays rejected', async () => {

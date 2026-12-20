@@ -86,3 +86,48 @@ test('a settled job keeps the correction text for dsh_worker_continue', async ()
   assert.equal(job.interruptedText, 'do this later');
   assert.equal(calls.filter((c) => c[0] === 'steer').length, 0, 'no steer into a settled job');
 });
+
+test('awaitRedirects keeps waiting for the replacement turn after an interrupt', async () => {
+  // Regression test that FAILS on the pre-barrier code: the real host race is
+  // not 'awaitRedirects returns before steer lands' — message() bumps
+  // interruptSeq and awaits whenIdle() before steering, so a naive test that
+  // blocks whenIdle() passes either way. The actual bug is that the old
+  // awaitRedirects consumed interruptSeq while the aborted turn converged,
+  // then returned with the corrected turn still running (job filed as failed
+  // with stopReason 'aborted'). Model the driver honestly:
+  //   - the active turn is a promise; whenIdle() follows whatever turn is
+  //     current when it is observed (host: 'whenIdle follows replacement
+  //     work started before the observed driver retires');
+  //   - cancel() aborts the active turn (its whenIdle resolves);
+  //   - steer() starts a NEW turn that stays active until resolveTurn().
+  const r = registry();
+  const calls = [];
+  const job = runningJob('hub-i4', calls);
+  r.jobs.set(job.id, job);
+  let resolveDriver;
+  let activity = new Promise((res) => { resolveDriver = res; });
+  let resolveTurn;
+  const agent = job.handle.agent;
+  agent.whenIdle = async () => {
+    let a;
+    do { a = activity; await a; } while (a !== activity);
+  };
+  agent.cancel = () => { calls.push(['cancel']); resolveDriver(); };
+  agent.steer = (m) => {
+    calls.push(['steer', m?.content?.[0]?.text ?? '']);
+    activity = new Promise((res) => { resolveTurn = res; });
+  };
+  let settled = false;
+  const loop = (async () => {
+    await agent.whenIdle();
+    await r.awaitRedirects(job, job.handle);
+    settled = true;
+  })();
+  await Promise.resolve();
+  await r.message(job.id, 'do X instead', { mode: 'interrupt' });
+  await new Promise((res) => setTimeout(res, 0));
+  assert.equal(settled, false, 'awaitRedirects must still await the redirected turn');
+  resolveTurn();
+  await loop;
+  assert.equal(settled, true, 'awaitRedirects returns once the replacement turn finishes');
+});

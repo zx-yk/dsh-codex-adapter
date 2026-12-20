@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { registerExtraRoutes } from '../src/hub-extras.mjs';
+import { routeAuth } from '../src/hub/index.mjs';
 
 const ROUTE_BASE = '/_dsh/dsh-adapter';
 
@@ -33,7 +34,7 @@ function makeHarness() {
     return raw ? JSON.parse(raw) : {};
   };
   const requestRejectionFor = () => undefined;
-  const out = registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRejectionFor, sendJson, readBody, disposers, configDir, tickMs: 60_000 });
+  const out = registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRejectionFor, sendJson, readBody, disposers, routeAuth, configDir, tickMs: 60_000 });
   const call = async (method, path, body) => {
     const url = ROUTE_BASE + path;
     // Longest prefix wins, mirroring the host router's specificity.
@@ -56,10 +57,10 @@ function makeHarness() {
   return { call, routes, spawned, disposers, configDir, out };
 }
 
-test('every extra route declares auth: anonymous and registers a gate call', () => {
+test('every extra route registers the route-level auth selector', () => {
   const h = makeHarness();
   assert.ok(h.routes.length >= 8, `expected the extra routes, got ${h.routes.length}`);
-  for (const r of h.routes) assert.equal(r.auth, 'anonymous', `${r.path} must be anonymous`);
+  for (const r of h.routes) assert.equal(r.auth, routeAuth, `${r.path} must use the route auth selector`);
   // DSH 0.3 matches a prefix route by plain string prefix: a trailing slash
   // ("…/schedules/") never matches "…/schedules/<id>". Every prefix route must
   // therefore be registered without one.

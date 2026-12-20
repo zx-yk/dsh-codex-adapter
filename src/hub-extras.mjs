@@ -60,7 +60,8 @@ export function buildWorkflowStore(hub, { file } = {}) {
  * The caller supplies the shared auth gate and JSON helpers so the exact same
  * loopback/token policy applies to every route.
  */
-export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRejectionFor, sendJson, readBody, disposers, configDir = CONFIG_DIR, tickMs = 30_000 }) {
+export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRejectionFor, sendJson, readBody, disposers, routeAuth, configDir = CONFIG_DIR, tickMs = 30_000 }) {
+  if (typeof routeAuth !== 'function') throw new Error('registerExtraRoutes requires routeAuth');
   const workflowFile = join(configDir, 'workflows.json');
   const store = buildWorkflowStore(hub, { file: workflowFile });
   const checkpointDir = join(configDir, 'checkpoints');
@@ -90,8 +91,9 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
   const route = (path, handler, kind = 'exact') => {
     disposers.push(webServer.register({
       kind, path: `${ROUTE_BASE}${path}`,
-      // Handler performs the loopback + installation-token check itself.
-      auth: 'anonymous',
+      // Browser-marked requests go through the host's full credential check
+      // (auth: 'required'); the MCP child stays anonymous + installation token.
+      auth: routeAuth,
       handler: async (req, res) => {
         if (gate(req, res)) return;
         try { await handler(req, res); }
@@ -104,7 +106,7 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
   const prefix = (path, handler) => {
     disposers.push(webServer.register({
       kind: 'prefix', path: `${ROUTE_BASE}${path}`,
-      auth: 'anonymous',
+      auth: routeAuth,
       handler: async (req, res) => {
         if (gate(req, res)) return;
         const url = new URL(req.url, 'http://localhost');
