@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Aktuelles Plugin-Release: <code data-adapter-version>0.2.17</code> &middot; Getestet mit DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Aktuelles Plugin-Release: <code data-adapter-version>0.2.18</code> &middot; Getestet mit DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -326,6 +326,15 @@ Deinstallation: `node src/install/cli.mjs uninstall-grok`
 |---|---|
 | `dsh_run_worker` | Blockierender Task-Dispatch (`tier`: flash/pro, `effort`: off/high/max, `cwd`, `worker`), wartet auf das Ergebnis |
 | `dsh_spawn_worker` | Asynchroner Task-Dispatch, gibt die Job-ID zurück (für paralleles Fan-out); Ergebnisse mit `dsh_worker_result` einsammeln |
+| `dsh_worker_watch` | Live-Ereignisse eines laufenden Jobs per Cursor verfolgen |
+| `dsh_worker_log` | Begrenztes Schritt/Tool/Text/Turn-Ereignisprotokoll eines Jobs lesen |
+| `dsh_worker_message` | Nachricht an einen laufenden Worker steuern/einreihen/unterbrechen (`steer`/`interrupt`/`queue`), optional `client_message_id` zur Deduplizierung |
+| `dsh_worker_diff` | Geänderte Dateien eines Workers ansehen (`workspaceChanges`-Zusammenfassung pro Turn); `index` für einen Datei-Diff |
+| `dsh_worker_inbox` | Ausstehende Inbox eines laufenden Workers prüfen; eine noch nicht beanspruchte Nachricht zurückziehen oder bearbeiten |
+| `dsh_worker_history` | Persistierte Worker-Historie mit Filtern, Paginierung und Statistik abfragen |
+| `dsh_worker_worktree` | Git-Worktrees eines Repos auflisten oder einen von einem isolierten Dispatch erstellten entfernen |
+| `dsh_worker_continue` | Einen abgeschlossenen Worker in derselben Sitzung fortsetzen |
+| `dsh_worker_probe` | Einen konfigurierten Provider/Modell mit einer winzigen Anfrage testen |
 | `dsh_worker_status` | Echtzeit-Fortschritt aller Jobs (Turn/Schritt/aktuelles Tool/Token) + cwd-Advisory-Locks |
 | `dsh_worker_result` | Holt das Ergebnis, kann mit `wait_seconds` warten |
 | `dsh_worker_cancel` | Bricht den angegebenen Job ab und beendet seinen Runtime-Prozess |
@@ -338,7 +347,7 @@ Der Fortschritt wird gleichzeitig nach `~/.config/dsh-adapter/status.d/` gespieg
 Jeder Dispatch wird geprüft, bevor irgendetwas gestartet wird — Ablehnungen sind lesbare Fehler, niemals stille Warteschlangen:
 
 - **Origin Chain**: Jeder Dispatch hängt einen Hop an die Worker→Worker-Origin-Chain an. Verschachtelung tiefer als die Obergrenze (`origin_depth_limit`, Standard 3) wird abgelehnt, ebenso jeder Zyklus (dasselbe Backend + cwd erscheint zweimal) — der Schutz, der rekursive Worker-Selbstverstärkung stoppt.
-- **cwd-Advisory-Lock**: ein laufender Worker pro Workspace. Ein zweiter Dispatch in einen gehaltenen Workspace wird mit der Job-ID, dem Backend und der Startzeit des Halters abgelehnt — warten Sie, bis er sich erledigt hat, brechen Sie ihn mit `dsh_worker_cancel` ab, oder übergeben Sie `allow_concurrent_cwd: true` (nur reine Leseaufgaben).
+- **cwd-Advisory-Lock**: ein laufender Worker pro Workspace. Ein zweiter Dispatch in einen gehaltenen Workspace wird mit der Job-ID, dem Backend und der Startzeit des Halters abgelehnt — warten Sie, bis er sich erledigt hat, brechen Sie ihn mit `dsh_worker_cancel` ab, oder übergeben Sie `allow_concurrent_cwd: true` (nur reine Leseaufgaben). (erfordert jetzt role: "reviewer", nur im Hub-Modus)
 
 ## Dispatch-Playbook
 

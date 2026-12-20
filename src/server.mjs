@@ -15,17 +15,18 @@ import { resolveWorkerCwd } from './paths.mjs';
 import { detectOrchestrator } from './process-info.mjs';
 import { prepareSandboxTemp } from './sandbox-temp.mjs';
 import { readHistory, historyStats } from './history.mjs';
+import { roleProblem, cliOptionProblem } from './dispatch-policy.mjs';
 
 // A custom TEMP without inheritable FullControl breaks every sandboxed command;
 // switch to the plugin's own directory before any dispatch.
 const sandboxTemp = prepareSandboxTemp();
 
-const server = new McpServer({ name: 'dsh-adapter', version: '0.2.17' });
+const server = new McpServer({ name: 'dsh-adapter', version: '0.2.18' });
 
 const tierSchema = z.enum(['flash', 'pro']).optional().describe('Worker model tier. flash = mechanical, well-scoped work (single-file edits, lookups, formatting); pro = multi-file changes, debugging, design judgment. Omit to use the session default. Ignored when worker= is set.');
 const effortSchema = z.enum(['off', 'high', 'max']).optional().describe('Reasoning effort for the worker. Omit to use the session default. With worker= it only applies when passed explicitly and the profile supports it (agy maps to low/medium/high).');
 const workerSchema = z.string().optional().describe('Named CLI worker profile (e.g. "agy" or "grok"). Explicit opt-in only: set it when the user explicitly asks for that external coding CLI, never as a default. When set, dispatch bypasses tier/mode and runs the task through that CLI; the profile pins backend×model×effort. See dsh_worker_config output, worker_profiles field, for the available profiles.');
-const allowConcurrentCwdSchema = z.boolean().optional().describe('Allow this dispatch even though another running worker already holds the same cwd (workspace) lock. Default false: concurrent writers corrupt a shared repo, so the second dispatch is refused with the holder info instead of queueing. Set true only for read-only tasks.');
+const allowConcurrentCwdSchema = z.boolean().optional().describe('Allow this dispatch even though another running worker already holds the same cwd (workspace) lock. Default false: concurrent writers corrupt a shared repo, so the second dispatch is refused with the holder info instead of queueing. Read-only fan-out is enforced: this requires role="reviewer" (hub mode only) and is refused otherwise.');
 // Optional hard caps for one worker job. Zero/omitted = no cap (unchanged
 // default). Enforced on every session event by the hub and by the 30s
 // watchdog sweep, so a looping worker stops without waiting for the timeout.
@@ -34,10 +35,10 @@ const budgetSchema = z.object({
   tool_calls: z.number().int().positive().optional().describe('Cap on tool calls for this job'),
   max_steps: z.number().int().positive().optional().describe('Cap on agent steps (one model call plus its tools) for this job'),
 }).optional().describe('Optional hard caps for this job: {tokens?, tool_calls?, max_steps?}. Omitted = no budget cap (timeout/stall rules still apply).');
-const isolationSchema = z.enum(['shared', 'worktree']).optional().describe('Workspace isolation: shared (default) uses cwd directly under the cwd lock; worktree creates a fresh git worktree + branch for this worker (requires a git checkout with at least one commit) and reports it in the job view. The worktree is left in place for you to merge or discard.');
+const isolationSchema = z.enum(['shared', 'worktree']).optional().describe('Workspace isolation: shared (default) uses cwd directly under the cwd lock; worktree creates a fresh git worktree + branch for this worker (requires a git checkout with at least one commit) and reports it in the job view. The worktree is left in place for you to merge or discard. Supported for DSH dispatches only; external CLI workers (worker=...) refuse it.');
 const idempotencyKeySchema = z.string().min(1).max(200).optional().describe('Optional deduplication key: retrying a dispatch with the same key returns the original job instead of starting a second writer.');
 // Worker role: reviewer runs read-only (host sandbox read-only + write tools denied).
-const roleSchema = z.enum(['developer', 'reviewer']).optional().describe('Worker role: developer (default, full tools) or reviewer (read-only: host sandbox set to read-only and write tools denied). Use reviewer for review/audit fan-out, especially with allow_concurrent_cwd.');
+const roleSchema = z.enum(['developer', 'reviewer']).optional().describe('Worker role: developer (default, full tools) or reviewer (read-only: host sandbox set to read-only and write tools denied). Reviewer is enforced in hub mode only; standalone and external CLI dispatches refuse it because they cannot enforce read-only. Required for allow_concurrent_cwd.');
 
 /**
  * Resolve the directory a worker actually runs in. isolation="worktree"
@@ -49,6 +50,17 @@ function resolveDispatchIsolation(workDir, isolation) {
   if (isolation !== 'worktree') return { cwd: workDir, worktree: undefined };
   const wt = createWorktree({ cwd: workDir });
   return { cwd: wt.path, worktree: wt };
+}
+
+/** Server-facing wrappers around the pure capability gates (dispatch-policy.mjs). */
+function roleGate({ role, allow_concurrent_cwd, backend }) {
+  const problem = roleProblem({ role, allow_concurrent_cwd, backend });
+  return problem ? text({ error: problem, rejected_by: 'role' }) : null;
+}
+
+function cliOptionGate({ role, allow_concurrent_cwd, isolation, budget }) {
+  const problem = cliOptionProblem({ role, allow_concurrent_cwd, isolation, budget });
+  return problem ? text(problem) : null;
 }
 
 // Session-level configuration. This MCP server process lives exactly as long
@@ -285,7 +297,7 @@ async function resolveMode() {
 
 server.registerTool('dsh_run_worker', {
   title: 'Run DSH worker (blocking)',
-  description: 'Run one DSH (DeepSeek Harness) coding agent task and block until it finishes. Tier guidance: flash for mechanical, well-scoped work (single-file edits, lookups, formatting); pro for multi-file changes, debugging, and design judgment. The task string must be self-contained: the worker has zero conversation context, so include absolute paths, exact acceptance criteria, and constraints. Set worker="agy" or "grok" only when the user explicitly asks for that CLI, never as a default. Guardrails refuse (never queue) worker→worker recursion beyond the origin-chain depth cap and a second writer on the same cwd; allow_concurrent_cwd: true only for read-only tasks.',
+  description: 'Run one DSH (DeepSeek Harness) coding agent task and block until it finishes. Tier guidance: flash for mechanical, well-scoped work (single-file edits, lookups, formatting); pro for multi-file changes, debugging, and design judgment. The task string must be self-contained: the worker has zero conversation context, so include absolute paths, exact acceptance criteria, and constraints. Set worker="agy" or "grok" only when the user explicitly asks for that CLI, never as a default. Guardrails refuse (never queue) worker→worker recursion beyond the origin-chain depth cap and a second writer on the same cwd. allow_concurrent_cwd: true is read-only fan-out and requires role="reviewer" (hub mode).',
   inputSchema: {
     task: z.string().describe('Full task description for the worker, self-contained'),
     tier: tierSchema,
@@ -314,6 +326,8 @@ server.registerTool('dsh_run_worker', {
   // hub/standalone tier logic entirely (no tier policy, no escalation — the
   // profile pins backend×model×effort). Calls without worker= are untouched.
   if (worker) {
+    const gated = cliOptionGate({ role, allow_concurrent_cwd, isolation, budget });
+    if (gated) return gated;
     const profile = resolveProfile(worker); // throws listing the available profile names
     const origin = extendOrigin({ inherited: INHERITED_ORIGIN, backend: profile.backend, cwd: workDir, source: ORCHESTRATOR, depthLimit });
     if (!origin.ok) return originRefusal(origin);
@@ -331,19 +345,40 @@ server.registerTool('dsh_run_worker', {
     return text(view);
   }
 
+  // Isolation is resolved ONCE for the whole dispatch, lazily after the
+  // capability gate passes: an escalation retry reuses the same worktree
+  // instead of creating a second orphan branch, and a dispatch refused by the
+  // gate never creates one in the first place.
+  let isolated = null;
+  let anyRunStarted = false;
+  const ensureIsolated = () => {
+    if (isolated === null) isolated = resolveDispatchIsolation(workDir, isolation);
+    return isolated;
+  };
+  const dropWorktree = () => {
+    // Never delete a worktree a run already used: its partial changes are the
+    // user's evidence to inspect/merge. Only an unused one is cleaned up.
+    if (anyRunStarted || !isolated?.worktree) return;
+    try { removeWorktree(isolated.worktree); } catch { /* best effort */ }
+    isolated = null;
+  };
+
   const runOnce = async (t) => {
-    if ((await resolveMode()) === 'hub') {
-      let isolated;
-      try { isolated = resolveDispatchIsolation(workDir, isolation); }
-      catch (err) { return { refusal: text({ error: err?.message ?? String(err), rejected_by: 'isolation' }) }; }
-      const dispatchCwd = isolated.cwd;
+    const mode = await resolveMode();
+    const gated = roleGate({ role, allow_concurrent_cwd, backend: mode });
+    if (gated) return { refusal: gated };
+    try { ensureIsolated(); }
+    catch (err) { return { refusal: text({ error: err?.message ?? String(err), rejected_by: 'isolation' }) }; }
+    const dispatchCwd = isolated.cwd;
+    if (mode === 'hub') {
       const origin = extendOrigin({ inherited: INHERITED_ORIGIN, backend: 'hub', cwd: dispatchCwd, source: ORCHESTRATOR, depthLimit });
-      if (!origin.ok) return { refusal: originRefusal(origin) };
+      if (!origin.ok) { dropWorktree(); return { refusal: originRefusal(origin) }; }
       let lock;
       try {
         lock = await acquireDispatchLock({ cwd: dispatchCwd, backend: 'hub', mode: 'hub', allowConcurrent: !!allow_concurrent_cwd });
       } catch (err) {
-        if (err instanceof CwdLockError) return { refusal: text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder }) };
+        if (err instanceof CwdLockError) { dropWorktree(); return { refusal: text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder }) }; }
+        dropWorktree();
         throw err;
       }
       let spawned;
@@ -352,12 +387,20 @@ server.registerTool('dsh_run_worker', {
           task, tier: t, effort: e, cwd: dispatchCwd, source: ORCHESTRATOR,
           preset: presetForTier(t), timeoutSeconds: timeout,
           binding: bindingForTier(t), origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd,
-          budget, idempotencyKey: idempotency_key, role, worktree: isolated.worktree,
+          budget, idempotencyKey: idempotency_key, role, worktree: isolated?.worktree,
         }));
+        // A duplicate answered from the idempotency key is not using the
+        // worktree this call just created; keep the cleanup path armed.
+        const usedOurWorktree = isolated?.worktree === undefined
+          || spawned.cwd === isolated.worktree.path
+          || spawned.worktree?.path === isolated.worktree.path;
+        anyRunStarted = usedOurWorktree;
+        if (!usedOurWorktree) dropWorktree();
         if (lock.holder) updateCwdLockHolder({ cwd: dispatchCwd, jobId: spawned.id });
         rememberHubOrigin(spawned.id, origin.origin);
       } catch (err) {
         lock.release();
+        dropWorktree();
         throw err;
       }
       // The hub client slices this wait internally; a single request that
@@ -381,18 +424,21 @@ server.registerTool('dsh_run_worker', {
       if (hubViewTerminal(got)) releaseCwdLockByJobId(spawned.id);
       return { view: got };
     }
-    const origin = extendOrigin({ inherited: INHERITED_ORIGIN, backend: 'standalone', cwd: workDir, source: ORCHESTRATOR, depthLimit });
-    if (!origin.ok) return { refusal: originRefusal(origin) };
+    const origin = extendOrigin({ inherited: INHERITED_ORIGIN, backend: 'standalone', cwd: dispatchCwd, source: ORCHESTRATOR, depthLimit });
+    if (!origin.ok) { dropWorktree(); return { refusal: originRefusal(origin) }; }
     let job;
     try {
-      job = await startJob({ task, tier: t, effort: e, cwd: workDir, timeoutMs: timeout * 1000, source: ORCHESTRATOR, origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd, budget, ...bindingForTier(t) });
+      job = await startJob({ task, tier: t, effort: e, cwd: dispatchCwd, timeoutMs: timeout * 1000, source: ORCHESTRATOR, origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd, budget, ...bindingForTier(t) });
+      anyRunStarted = true;
     } catch (err) {
-      if (err instanceof CwdLockError) return { refusal: text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder }) };
+      if (err instanceof CwdLockError) { dropWorktree(); return { refusal: text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder }) }; }
+      dropWorktree();
       throw err;
     }
     const waited = await waitAbortable(waitJob(job.id, timeout * 1000), extra?.signal);
-    if (waited.kind === 'aborted') return { view: { ...jobView(job), detached: true, note: 'the caller cancelled the wait; the worker is still running — poll dsh_worker_result or stop it with dsh_worker_cancel' } };
-    return { view: jobView(job, { withResult: true }) };
+    const wt = isolated?.worktree === undefined ? {} : { worktree: isolated.worktree };
+    if (waited.kind === 'aborted') return { view: { ...jobView(job), ...wt, detached: true, note: 'the caller cancelled the wait; the worker is still running — poll dsh_worker_result or stop it with dsh_worker_cancel' } };
+    return { view: { ...jobView(job, { withResult: true }), ...wt } };
   };
 
   const firstTier = applyTierPolicy(tier);
@@ -413,6 +459,7 @@ server.registerTool('dsh_run_worker', {
         error: 'escalation refused after flash failure',
         flash_failure: String(firstError).slice(0, 200),
         escalation_refused: refusal,
+        ...(isolated?.worktree === undefined ? {} : { worktree: isolated.worktree }),
       });
     }
     job = res.view;
@@ -509,7 +556,7 @@ server.registerTool('dsh_worker_config', {
 
 server.registerTool('dsh_spawn_worker', {
   title: 'Spawn DSH worker (async)',
-  description: 'Start a DSH (DeepSeek Harness) coding agent in the background and return immediately with a job id — use it to fan out several workers in parallel. The spawn response carries claims, not results: always fetch each job\'s final result later with dsh_worker_result. Same tier guidance as dsh_run_worker: flash for mechanical, well-scoped work, pro for multi-file changes and debugging. The task string must be self-contained (absolute paths, acceptance criteria, constraints) — the worker sees nothing of your conversation. worker="agy" or "grok" only when the user explicitly asks for that CLI, never a default. Guardrails refuse (never queue) origin-chain recursion and a second writer on the same cwd; allow_concurrent_cwd: true only for read-only fan-out.',
+  description: 'Start a DSH (DeepSeek Harness) coding agent in the background and return immediately with a job id — use it to fan out several workers in parallel. The spawn response carries claims, not results: always fetch each job\'s final result later with dsh_worker_result. Same tier guidance as dsh_run_worker: flash for mechanical, well-scoped work, pro for multi-file changes and debugging. The task string must be self-contained (absolute paths, acceptance criteria, constraints) — the worker sees nothing of your conversation. worker="agy" or "grok" only when the user explicitly asks for that CLI, never a default. Guardrails refuse (never queue) origin-chain recursion and a second writer on the same cwd. allow_concurrent_cwd: true is read-only fan-out and requires role="reviewer" (hub mode).',
   inputSchema: {
     task: z.string().describe('Full task description for the worker, self-contained — the worker has no conversation context, so include absolute paths, acceptance criteria and constraints'),
     tier: tierSchema,
@@ -536,6 +583,8 @@ server.registerTool('dsh_spawn_worker', {
   const timeout = sessionConfig.default_timeout_seconds;
   if (worker) {
     // CLI profile dispatch; no hub/standalone involvement, no tier policy.
+    const gated = cliOptionGate({ role, allow_concurrent_cwd, isolation, budget });
+    if (gated) return gated;
     const profile = resolveProfile(worker);
     const origin = extendOrigin({ inherited: INHERITED_ORIGIN, backend: profile.backend, cwd: workDir, source: ORCHESTRATOR, depthLimit });
     if (!origin.ok) return originRefusal(origin);
@@ -549,21 +598,30 @@ server.registerTool('dsh_spawn_worker', {
   }
   const t = applyTierPolicy(tier);
   const e = effort ?? sessionConfig.default_effort;
-  if ((await resolveMode()) === 'hub') {
-    let isolated;
-    try { isolated = resolveDispatchIsolation(workDir, isolation); }
-    catch (err) { return text({ error: err?.message ?? String(err), rejected_by: 'isolation' }); }
-    const dispatchCwd = isolated.cwd;
+  const mode = await resolveMode();
+  const gated = roleGate({ role, allow_concurrent_cwd, backend: mode });
+  if (gated) return gated;
+  let isolated;
+  try { isolated = resolveDispatchIsolation(workDir, isolation); }
+  catch (err) { return text({ error: err?.message ?? String(err), rejected_by: 'isolation' }); }
+  const dispatchCwd = isolated.cwd;
+  const dropWorktree = () => {
+    if (!isolated.worktree) return;
+    try { removeWorktree(isolated.worktree); } catch { /* best effort */ }
+  };
+  if (mode === 'hub') {
     const origin = extendOrigin({ inherited: INHERITED_ORIGIN, backend: 'hub', cwd: dispatchCwd, source: ORCHESTRATOR, depthLimit });
-    if (!origin.ok) return originRefusal(origin);
+    if (!origin.ok) { dropWorktree(); return originRefusal(origin); }
     let lock;
     try {
       lock = await acquireDispatchLock({ cwd: dispatchCwd, backend: 'hub', mode: 'hub', allowConcurrent: !!allow_concurrent_cwd });
     } catch (err) {
-      if (err instanceof CwdLockError) return text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder });
+      if (err instanceof CwdLockError) { dropWorktree(); return text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder }); }
+      dropWorktree();
       throw err;
     }
     let spawned;
+    let usedOurWorktree = true;
     try {
       spawned = await hub.spawn(hubSpawnSpec({
         task, tier: t, effort: e, cwd: dispatchCwd, source: ORCHESTRATOR,
@@ -571,26 +629,30 @@ server.registerTool('dsh_spawn_worker', {
         binding: bindingForTier(t), origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd, leaseSeconds: lease_seconds,
         budget, idempotencyKey: idempotency_key, role, worktree: isolated.worktree,
       }));
+      // A duplicate answered from the idempotency key is not using the
+      // worktree this call just created; remove it instead of leaking a branch.
+      usedOurWorktree = isolated.worktree === undefined
+        || spawned.cwd === isolated.worktree.path
+        || spawned.worktree?.path === isolated.worktree.path;
+      if (!usedOurWorktree) dropWorktree();
       if (lock.holder) updateCwdLockHolder({ cwd: dispatchCwd, jobId: spawned.id });
       rememberHubOrigin(spawned.id, origin.origin);
     } catch (err) {
       lock.release();
+      dropWorktree();
       throw err;
     }
     attachOrigin(spawned, spawned.id);
-    return text(spawned);
+    return text({ ...spawned, ...(usedOurWorktree && isolated.worktree !== undefined ? { worktree: isolated.worktree } : {}) });
   }
-  let isolated;
-  try { isolated = resolveDispatchIsolation(workDir, isolation); }
-  catch (err) { return text({ error: err?.message ?? String(err), rejected_by: 'isolation' }); }
-  const dispatchCwd = isolated.cwd;
   const origin = extendOrigin({ inherited: INHERITED_ORIGIN, backend: 'standalone', cwd: dispatchCwd, source: ORCHESTRATOR, depthLimit });
-  if (!origin.ok) return originRefusal(origin);
+  if (!origin.ok) { dropWorktree(); return originRefusal(origin); }
   try {
     const job = await startJob({ task, tier: t, effort: e, cwd: dispatchCwd, timeoutMs: timeout * 1000, source: ORCHESTRATOR, origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd, budget, ...bindingForTier(t) });
     return text({ ...jobView(job), ...(isolated.worktree === undefined ? {} : { worktree: isolated.worktree }) });
   } catch (err) {
-    if (err instanceof CwdLockError) return text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder });
+    if (err instanceof CwdLockError) { dropWorktree(); return text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder }); }
+    dropWorktree();
     throw err;
   }
 });

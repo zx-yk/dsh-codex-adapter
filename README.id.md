@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Rilis plugin saat ini: <code data-adapter-version>0.2.17</code> &middot; Diuji dengan DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Rilis plugin saat ini: <code data-adapter-version>0.2.18</code> &middot; Diuji dengan DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -326,6 +326,15 @@ Uninstall: `node src/install/cli.mjs uninstall-grok`
 |---|---|
 | `dsh_run_worker` | Dispatch tugas blocking (`tier`: flash/pro, `effort`: off/high/max, `cwd`, `worker`), menunggu hasil |
 | `dsh_spawn_worker` | Dispatch asinkron, mengembalikan job id (untuk fan-out paralel); kumpulkan hasil dengan `dsh_worker_result` |
+| `dsh_worker_watch` | Ikuti peristiwa langsung job yang berjalan dengan kursor |
+| `dsh_worker_log` | Baca log peristiwa step/tool/text/turn yang dibatasi untuk satu job |
+| `dsh_worker_message` | Arahkan, hentikan, atau antrekan pesan untuk worker yang berjalan (`steer`/`interrupt`/`queue`), `client_message_id` opsional untuk deduplikasi |
+| `dsh_worker_diff` | Lihat file mana yang diubah worker (ringkasan `workspaceChanges` per giliran); berikan `index` untuk diff satu file |
+| `dsh_worker_inbox` | Periksa inbox tertunda worker yang berjalan; tarik atau edit pesan yang belum diambil |
+| `dsh_worker_history` | Kueri riwayat worker persisten dengan filter, paginasi, dan statistik |
+| `dsh_worker_worktree` | Daftar git worktree repositori atau hapus yang dibuat oleh dispatch terisolasi |
+| `dsh_worker_continue` | Lanjutkan worker yang selesai dalam sesi yang sama |
+| `dsh_worker_probe` | Uji provider/model yang dikonfigurasi dengan permintaan kecil |
 | `dsh_worker_status` | Progres waktu nyata semua job (turn/langkah/tool saat ini/token) + advisory lock cwd |
 | `dsh_worker_result` | Ambil hasil, dapat menentukan `wait_seconds` untuk menunggu |
 | `dsh_worker_cancel` | Batalkan job tertentu, hentikan proses runtime-nya |
@@ -338,7 +347,7 @@ Progres secara bersamaan dicerminkan ke `~/.config/dsh-adapter/status.d/` (satu 
 Setiap dispatch diperiksa sebelum apa pun dijalankan — penolakan adalah error yang terbaca, tidak pernah antre diam-diam:
 
 - **Rantai origin**: setiap dispatch menambahkan satu hop ke rantai origin worker→worker. Nesting lebih dalam dari batas (`origin_depth_limit`, default 3) ditolak, begitu pula siklus apa pun (backend + cwd yang sama muncul dua kali) — penjaga yang menghentikan amplifikasi-diri worker secara rekursif.
-- **advisory lock cwd**: satu worker berjalan per workspace. Dispatch kedua ke workspace yang dipegang ditolak dengan job id, backend, dan waktu mulai pemegangnya — tunggu sampai selesai, batalkan dengan `dsh_worker_cancel`, atau berikan `allow_concurrent_cwd: true` (khusus tugas read-only).
+- **advisory lock cwd**: satu worker berjalan per workspace. Dispatch kedua ke workspace yang dipegang ditolak dengan job id, backend, dan waktu mulai pemegangnya — tunggu sampai selesai, batalkan dengan `dsh_worker_cancel`, atau berikan `allow_concurrent_cwd: true` (khusus tugas read-only). (sekarang memerlukan role: "reviewer", hanya mode hub)
 
 ## Panduan Dispatch
 

@@ -289,8 +289,15 @@ sec('Phase B — bundled MCP server end-to-end with fake agy');
     'B4 dsh_worker_status observes the lock (which cwd is held by whom)', JSON.stringify(lockEntry));
 
   writeFileSync(delayFile, '200');
-  const allowed = await srv.call('dsh_run_worker', { task: 'read-only task', worker: 'agy', cwd: dirC, timeout_seconds: 60, allow_concurrent_cwd: true });
-  check(allowed.json?.status === 'done', 'B5 allow_concurrent_cwd: true lets the parallel dispatch through');
+  // B5: allow_concurrent_cwd is read-only fan-out, so a CLI worker (which cannot
+  // enforce read-only) is refused; the underlying lock bypass still exists for
+  // the reviewer role and is checked directly at the lock layer in Phase A5.
+  const refusedConcurrent = await srv.call('dsh_run_worker', { task: 'read-only task', worker: 'agy', cwd: dirC, timeout_seconds: 60, allow_concurrent_cwd: true });
+  check(refusedConcurrent.json?.rejected_by === 'role' && (refusedConcurrent.json?.error ?? '').includes('role="reviewer"'),
+    'B5 allow_concurrent_cwd without role=reviewer is refused (read-only fan-out is enforced, not suggested)');
+  const reviewerCli = await srv.call('dsh_run_worker', { task: 'read-only task', worker: 'agy', cwd: dirC, timeout_seconds: 60, role: 'reviewer' });
+  check(reviewerCli.json?.rejected_by === 'role' && (reviewerCli.json?.error ?? '').includes('hub mode'),
+    'B5 role=reviewer on a CLI worker is refused (no host sandbox to enforce it)');
 
   // B6: release on completion — wait for job 1, then a plain dispatch succeeds
   const done1 = await srv.call('dsh_worker_result', { job_id: holderId, wait_seconds: 20 });
@@ -416,6 +423,16 @@ async function startMockHub() {
   check(blocked.json?.rejected_by === 'cwd-lock' && blocked.json?.holder?.jobId === hubId && blocked.json?.holder?.backend === 'hub',
     'C1 second hub dispatch to the same cwd is rejected with holder info');
 
+  // C1b: role/allow_concurrent_cwd are forwarded to the hub spec, and the
+  // read-only gate still refuses a concurrent developer before any request.
+  const reviewer = await srv.call('dsh_spawn_worker', { task: 'review hub task', cwd: dirF, allow_concurrent_cwd: true, role: 'reviewer' });
+  const body1 = mock.state.spawnBodies[1] ?? {};
+  check(reviewer.json?.status === 'running' && body1.role === 'reviewer' && body1.allow_concurrent_cwd === true,
+    'C1b reviewer role + allow_concurrent_cwd reach the hub spawn spec', JSON.stringify({ role: body1.role, allow_concurrent_cwd: body1.allow_concurrent_cwd }));
+  const devConcurrent = await srv.call('dsh_spawn_worker', { task: 'write hub task', cwd: dirF, allow_concurrent_cwd: true });
+  check(devConcurrent.json?.rejected_by === 'role' && (devConcurrent.json?.error ?? '').includes('role="reviewer"'),
+    'C1b concurrent developer is refused before reaching the hub');
+  check(mock.state.spawnBodies.length === 2, 'C1b refused developer did not send a spawn request');
   const resWhileRunning = await srv.call('dsh_worker_result', { job_id: hubId, wait_seconds: 0 });
   check(resWhileRunning.json?.status === 'running' && resWhileRunning.json?.origin_depth === 1,
     'C2 hub result view while running carries the origin');

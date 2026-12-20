@@ -78,12 +78,22 @@ test('two concurrent spawns for one cwd: exactly one is registered', async () =>
   assert.equal(r.sessionJobs.size, 1, 'only one session may be registered for the cwd');
 });
 
-test('allow_concurrent_cwd still permits parallel spawns', async () => {
+test('allow_concurrent_cwd permits parallel spawns only for the read-only reviewer role', async () => {
   const ctx = racyCtx();
   const r = registry(ctx);
   const results = await Promise.allSettled([
-    r.spawn({ task: 'read a', tier: 'flash', cwd: CWD, allow_concurrent_cwd: true }),
-    r.spawn({ task: 'read b', tier: 'flash', cwd: CWD, allow_concurrent_cwd: true }),
+    r.spawn({ task: 'read a', tier: 'flash', cwd: CWD, allow_concurrent_cwd: true, role: 'reviewer' }),
+    r.spawn({ task: 'read b', tier: 'flash', cwd: CWD, allow_concurrent_cwd: true, role: 'reviewer' }),
   ]);
   assert.equal(results.filter((x) => x.status === 'fulfilled').length, 2);
+});
+
+test('allow_concurrent_cwd with the default developer role is refused', async () => {
+  const ctx = racyCtx();
+  const r = registry(ctx);
+  await assert.rejects(
+    () => r.spawn({ task: 'write a', tier: 'flash', cwd: CWD, allow_concurrent_cwd: true }),
+    /allow_concurrent_cwd requires role=reviewer/,
+  );
+  assert.equal(r.jobs.size, 0);
 });

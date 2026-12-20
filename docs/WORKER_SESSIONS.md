@@ -13,7 +13,10 @@ surface lets an orchestrator follow, steer, continue and inspect that session.
 | `dsh_worker_watch` | Follow live events with a cursor |
 | `dsh_worker_log` | Read the bounded step/tool/text/turn event ring |
 | `dsh_worker_message` | Steer / interrupt / queue a **running** job; optional `client_message_id` dedupe |
+| `dsh_worker_inbox` | List a running worker's pending inbox; withdraw or edit an unclaimed message |
 | `dsh_worker_diff` | Changed files per turn and per-file unified diff (`workspaceChanges`) |
+| `dsh_worker_history` | Query persisted worker history with filters, pagination and stats |
+| `dsh_worker_worktree` | List a repository's git worktrees, or remove one created by an isolated dispatch |
 | `dsh_worker_continue` | Continue a **settled** job in the same session |
 | `dsh_worker_cancel` | Cancel and release the workspace lock |
 
@@ -46,8 +49,9 @@ writer in the workspace.
 
 ## Roles and isolation
 
-- `role: "reviewer"` runs the worker read-only using the host mechanisms: a durable `sandbox/mode` event pins the session to `read-only`, and the write tools (`write`, `edit`, `apply_patch`, `str_replace_editor`) are removed from the model's tool list. The default role is `developer`. The job view carries `role`.
-- `isolation: "worktree"` (hub and standalone) creates a fresh git worktree + branch for the dispatch and runs the worker there instead of in the shared checkout. The result carries `worktree: { path, branch, base_commit, repository_root }`. The worktree is left in place: merge the branch or remove it with `dsh_worker_worktree` (`action: "remove"`). Requires a git checkout with at least one commit.
+- `role: "reviewer"` runs the worker read-only using the host mechanisms: a durable `sandbox/mode` event pins the session to `read-only`, and the write tools (`write`, `edit`, `apply_patch`, `str_replace_editor`) are removed from the model's tool list. The default role is `developer`. The job view carries `role`. Reviewer is enforced in **hub mode only**; the standalone runtime and external CLI profiles have no host sandbox, so they refuse `role: "reviewer"` instead of silently running a writer.
+- `allow_concurrent_cwd: true` is read-only fan-out and **requires** `role: "reviewer"`. A concurrent developer is refused (both in the MCP server and in the hub registry), because two writers in one tree corrupt it.
+- `isolation: "worktree"` (hub and standalone) creates a fresh git worktree + branch for the dispatch and runs the worker there instead of in the shared checkout. The result carries `worktree: { path, branch, base_commit, repository_root }`. The worktree is left in place: merge the branch or remove it with `dsh_worker_worktree` (`action: "remove"`). Requires a git checkout with at least one commit. External CLI workers (`worker=...`) refuse `isolation: "worktree"`; a failed start removes the worktree it created, and an escalation retry reuses the same worktree instead of creating a second branch.
 - `dsh_worker_worktree` lists the worktrees of a repository (`action: "list"`) or removes one (`action: "remove"`).
 
 ## Workspace change summaries

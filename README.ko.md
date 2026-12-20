@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 현재 plugin 릴리스: <code data-adapter-version>0.2.17</code> &middot; DSH <code>0.2.2-rc.1+</code>에서 테스트됨</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 현재 plugin 릴리스: <code data-adapter-version>0.2.18</code> &middot; DSH <code>0.2.2-rc.1+</code>에서 테스트됨</sub>
 </p>
 
 <p align="center">
@@ -326,6 +326,15 @@ node src/install/cli.mjs grok
 |---|---|
 | `dsh_run_worker` | 블로킹 작업 dispatch(`tier`: flash/pro, `effort`: off/high/max, `cwd`, `worker`), 결과를 기다립니다 |
 | `dsh_spawn_worker` | 비동기 dispatch, job id 반환(병렬 fan-out용); 결과는 `dsh_worker_result`로 수집 |
+| `dsh_worker_watch` | 커서로 실행 중인 job의 실시간 이벤트 추적 |
+| `dsh_worker_log` | job 하나의 제한된 step/tool/text/turn 이벤트 로그 읽기 |
+| `dsh_worker_message` | 실행 중인 worker에 메시지 steer/interrupt/queue(`steer`/`interrupt`/`queue`), 선택적 `client_message_id`로 중복 제거 |
+| `dsh_worker_diff` | worker가 변경한 파일 확인(턴별 `workspaceChanges` 요약); `index`로 단일 파일 diff |
+| `dsh_worker_inbox` | 실행 중인 worker의 대기 중 inbox 확인; 아직 가져오지 않은 메시지 철회 또는 편집 |
+| `dsh_worker_history` | 필터, 페이지네이션, 통계로 저장된 worker 기록 조회 |
+| `dsh_worker_worktree` | 저장소의 git worktree 나열 또는 격리 dispatch가 만든 것 제거 |
+| `dsh_worker_continue` | 종료된 worker를 같은 세션에서 계속 |
+| `dsh_worker_probe` | 구성된 provider/model을 작은 요청으로 테스트 |
 | `dsh_worker_status` | 모든 job의 실시간 progress 조회(turn/step/현재 tool/token) + cwd advisory lock |
 | `dsh_worker_result` | 결과 가져오기, `wait_seconds` 지정 가능 |
 | `dsh_worker_cancel` | 지정한 job 취소 및 해당 runtime process 종료 |
@@ -338,7 +347,7 @@ progress는 동시에 `~/.config/dsh-adapter/status.d/`에 미러링됩니다(wr
 모든 dispatch는 무엇이든 실행되기 전에 검사됩니다 — 거부는 읽을 수 있는 오류이며 결코 조용한 대기열이 아닙니다:
 
 - **Origin chain**: 각 dispatch는 worker→worker origin chain에 hop을 추가합니다. 제한(`origin_depth_limit`, 기본값 3)보다 깊은 중첩은 거부되고, 순환(같은 backend + cwd가 두 번 나타남)도 거부됩니다 — 재귀적 worker 자기 증폭을 막는 가드입니다.
-- **cwd advisory lock**: workspace당 실행 중인 worker 하나. 점유된 workspace에 대한 두 번째 dispatch는 보유자의 job id, backend, 시작 시간과 함께 거부됩니다 — 끝날 때까지 기다리거나, `dsh_worker_cancel`로 취소하거나, `allow_concurrent_cwd: true`를 전달하세요(읽기 전용 작업에만).
+- **cwd advisory lock**: workspace당 실행 중인 worker 하나. 점유된 workspace에 대한 두 번째 dispatch는 보유자의 job id, backend, 시작 시간과 함께 거부됩니다 — 끝날 때까지 기다리거나, `dsh_worker_cancel`로 취소하거나, `allow_concurrent_cwd: true`를 전달하세요(읽기 전용 작업에만). (이제 role: "reviewer" 필요, 허브 모드 전용)
 
 ## 디스패치 플레이북
 

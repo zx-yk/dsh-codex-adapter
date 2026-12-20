@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> • 目前外掛程式版本: <code data-adapter-version>0.2.17</code> • 測試版本 DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> • 目前外掛程式版本: <code data-adapter-version>0.2.18</code> • 測試版本 DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -324,6 +324,15 @@ node src/install/cli.mjs grok
 |---|---|
 | `dsh_run_worker` | 同步工作分派（`tier`: flash/pro，`effort`: off/high/max，`cwd`，`worker`），等待結果 |
 | `dsh_spawn_worker` | 非同步工作分派，返回工作 id（用於平行分散）；用 `dsh_worker_result` 收集結果 |
+| `dsh_worker_watch` | 以 cursor 追蹤執行中工作的即時事件 |
+| `dsh_worker_log` | 讀取單一工作的有界 step/tool/text/turn 事件日誌 |
+| `dsh_worker_message` | 對執行中的 worker 送出 steer/interrupt/queue 訊息（`steer`/`interrupt`/`queue`），可選 `client_message_id` 去重 |
+| `dsh_worker_diff` | 查看 worker 變更了哪些檔案（每輪 `workspaceChanges` 摘要）；傳 `index` 取得單一檔案 diff |
+| `dsh_worker_inbox` | 檢視執行中 worker 的待處理 inbox；撤回或編輯尚未被取用的訊息 |
+| `dsh_worker_history` | 查詢持久化的工作歷史（支援過濾、分頁與統計） |
+| `dsh_worker_worktree` | 列出倉庫的 git worktree，或刪除隔離分派建立的 worktree |
+| `dsh_worker_continue` | 在相同工作階段繼續已結束的 worker |
+| `dsh_worker_probe` | 以極小請求測試已設定的 provider/model |
 | `dsh_worker_status` | 查詢所有工作的即時進度（turn/step/目前工具/代幣）+ cwd 建議鎖 |
 | `dsh_worker_result` | 取得結果，可指定 `wait_seconds` 等待 |
 | `dsh_worker_cancel` | 取消指定工作，終止其 runtime 程序 |
@@ -336,7 +345,7 @@ node src/install/cli.mjs grok
 每次分派在真正拉起任何東西之前都會先過檢查 — 拒絕是可讀的錯誤，從不靜默排隊：
 
 - **Origin chain**：每次分派都會往 worker→worker origin chain 上追加一跳。巢狀超過上限（`origin_depth_limit`，預設 3）會被拒絕；環（同一個 backend + cwd 在鏈上出現兩次）也會被拒絕 — 這是阻止 worker 遞迴自我放大的護欄。
-- **cwd 建議鎖**：一個 workspace 同時只允許一個執行中的 worker。第二個分派會帶著持有者的工作 id、backend 與開始時間被拒絕 — 等它結束、用 `dsh_worker_cancel` 取消它，或傳 `allow_concurrent_cwd: true`（僅限唯讀任務）。
+- **cwd 建議鎖**：一個 workspace 同時只允許一個執行中的 worker。第二個分派會帶著持有者的工作 id、backend 與開始時間被拒絕 — 等它結束、用 `dsh_worker_cancel` 取消它，或傳 `allow_concurrent_cwd: true`（僅限唯讀任務）。（現在需要 role: "reviewer"，僅限 hub 模式）
 
 ## 分派手冊（playbook）
 

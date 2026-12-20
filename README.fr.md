@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Version actuelle du plugin : <code data-adapter-version>0.2.17</code> &middot; Testé avec DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Version actuelle du plugin : <code data-adapter-version>0.2.18</code> &middot; Testé avec DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -326,6 +326,15 @@ Désinstallation : `node src/install/cli.mjs uninstall-grok`
 |---|---|
 | `dsh_run_worker` | Envoi de tâche bloquant (`tier` : flash/pro, `effort` : off/high/max, `cwd`, `worker`), attend le résultat |
 | `dsh_spawn_worker` | Envoi asynchrone, renvoie un identifiant de job (pour le fan-out parallèle) ; récupérez les résultats avec `dsh_worker_result` |
+| `dsh_worker_watch` | Suivre les événements en direct d'un job en cours avec un curseur |
+| `dsh_worker_log` | Lire le journal borné des événements step/tool/text/turn d'un job |
+| `dsh_worker_message` | Piloter, interrompre ou mettre en file un message pour un worker en cours (`steer`/`interrupt`/`queue`), `client_message_id` optionnel pour la déduplication |
+| `dsh_worker_diff` | Voir quels fichiers un worker a modifiés (résumé `workspaceChanges` par tour) ; passez `index` pour le diff d'un fichier |
+| `dsh_worker_inbox` | Inspecter la boîte de réception en attente d'un worker en cours ; retirer ou modifier un message non encore réclamé |
+| `dsh_worker_history` | Interroger l'historique persistant des workers avec filtres, pagination et statistiques |
+| `dsh_worker_worktree` | Lister les git worktrees d'un dépôt ou supprimer celui créé par un dispatch isolé |
+| `dsh_worker_continue` | Continuer un worker terminé dans la même session |
+| `dsh_worker_probe` | Tester un fournisseur/modèle configuré avec une requête minuscule |
 | `dsh_worker_status` | Progression en temps réel de tous les jobs (turn/step/outil actuel/token) + verrous consultatifs cwd |
 | `dsh_worker_result` | Récupère le résultat, peut spécifier `wait_seconds` pour attendre |
 | `dsh_worker_cancel` | Annule le job spécifié et termine son processus runtime |
@@ -338,7 +347,7 @@ La progression est simultanément répliquée dans `~/.config/dsh-adapter/status
 Chaque envoi est vérifié avant que quoi que ce soit ne soit lancé — les refus sont des erreurs lisibles, jamais des files d'attente silencieuses :
 
 - **Chaîne d'origine** : chaque envoi ajoute un saut à la chaîne d'origine worker→worker. Une imbrication plus profonde que la limite (`origin_depth_limit`, 3 par défaut) est refusée, tout comme tout cycle (le même backend + cwd apparaissant deux fois) — le garde-fou qui arrête l'auto-amplification récursive des workers.
-- **Verrou consultatif cwd** : un seul worker en cours par espace de travail. Un second envoi dans un espace de travail détenu est refusé avec l'identifiant de job du détenteur, son backend et son heure de démarrage — attendez qu'il se termine, annulez-le avec `dsh_worker_cancel`, ou passez `allow_concurrent_cwd: true` (tâches en lecture seule uniquement).
+- **Verrou consultatif cwd** : un seul worker en cours par espace de travail. Un second envoi dans un espace de travail détenu est refusé avec l'identifiant de job du détenteur, son backend et son heure de démarrage — attendez qu'il se termine, annulez-le avec `dsh_worker_cancel`, ou passez `allow_concurrent_cwd: true` (tâches en lecture seule uniquement). (requiert désormais role: "reviewer", mode hub uniquement)
 
 ## Playbook d'envoi
 

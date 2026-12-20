@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; वर्तमान प्लगइन रिलीज: <code data-adapter-version>0.2.17</code> &middot; DSH <code>0.2.2-rc.1+</code> के साथ परीक्षित</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; वर्तमान प्लगइन रिलीज: <code data-adapter-version>0.2.18</code> &middot; DSH <code>0.2.2-rc.1+</code> के साथ परीक्षित</sub>
 </p>
 
 <p align="center">
@@ -326,6 +326,15 @@ node src/install/cli.mjs grok
 |---|---|
 | `dsh_run_worker` | ब्लॉकिंग टास्क डिस्पैच (`tier`: flash/pro, `effort`: off/high/max, `cwd`, `worker`), परिणाम के लिए प्रतीक्षा करता है |
 | `dsh_spawn_worker` | एसिंक्रोनस टास्क डिस्पैच, job id रिटर्न करता है (समानांतर fan-out के लिए); परिणाम `dsh_worker_result` से इकट्ठा करें |
+| `dsh_worker_watch` | कर्सर के साथ चालू job की लाइव घटनाएँ देखें |
+| `dsh_worker_log` | एक job का सीमित step/tool/text/turn इवेंट लॉग पढ़ें |
+| `dsh_worker_message` | चालू worker को संदेश steer/interrupt/queue करें (`steer`/`interrupt`/`queue`), वैकल्पिक `client_message_id` से डुप्लिकेट रोकें |
+| `dsh_worker_diff` | देखें कि worker ने कौन सी फ़ाइलें बदलीं (प्रति turn `workspaceChanges` सारांश); एक फ़ाइल diff के लिए `index` दें |
+| `dsh_worker_inbox` | चालू worker के लंबित inbox का निरीक्षण करें; अभी तक दावा न किया गया संदेश वापस लें या संपादित करें |
+| `dsh_worker_history` | फ़िल्टर, पेजिनेशन और आँकड़ों के साथ सहेजा गया worker इतिहास क्वेरी करें |
+| `dsh_worker_worktree` | रिपॉज़िटरी के git worktree सूचीबद्ध करें या अलग dispatch से बनाए गए को हटाएँ |
+| `dsh_worker_continue` | पूर्ण हो चुके worker को उसी सत्र में जारी रखें |
+| `dsh_worker_probe` | एक छोटे अनुरोध से कॉन्फ़िगर किए गए provider/model का परीक्षण करें |
 | `dsh_worker_status` | सभी job की रीयल-टाइम प्रगति (turn/step/current tool/token) + cwd advisory locks |
 | `dsh_worker_result` | परिणाम प्राप्त करें, `wait_seconds` निर्दिष्ट कर सकता है प्रतीक्षा करने के लिए |
 | `dsh_worker_cancel` | निर्दिष्ट job को रद्द करें, इसकी रनटाइम प्रक्रिया समाप्त करें |
@@ -338,7 +347,7 @@ node src/install/cli.mjs grok
 हर डिस्पैच की जांच कुछ भी शुरू होने से पहले होती है — अस्वीकरण पठनीय त्रुटियां हैं, कभी मूक कतारें नहीं:
 
 - **Origin chain**: हर डिस्पैच worker→worker origin chain में एक hop जोड़ता है। सीमा से गहरी नेस्टिंग (`origin_depth_limit`, डिफ़ॉल्ट 3) अस्वीकार होती है, और कोई भी चक्र भी (वही backend + cwd दो बार आना) — वह रक्षक जो पुनरावर्ती worker स्व-विस्तार रोकता है।
-- **cwd advisory lock**: प्रति workspace एक चालू worker। किसी रखे गए workspace में दूसरा डिस्पैच धारक की job id, backend और प्रारंभ समय के साथ अस्वीकार होता है — उसके समाप्त होने की प्रतीक्षा करें, उसे `dsh_worker_cancel` से रद्द करें, या `allow_concurrent_cwd: true` दें (केवल पठन-मात्र कार्य)।
+- **cwd advisory lock**: प्रति workspace एक चालू worker। किसी रखे गए workspace में दूसरा डिस्पैच धारक की job id, backend और प्रारंभ समय के साथ अस्वीकार होता है — उसके समाप्त होने की प्रतीक्षा करें, उसे `dsh_worker_cancel` से रद्द करें, या `allow_concurrent_cwd: true` दें (केवल पठन-मात्र कार्य)। (अब role: "reviewer" आवश्यक है, केवल hub मोड में)
 
 ## डिस्पैच प्लेबुक
 

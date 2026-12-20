@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Versão atual do plugin: <code data-adapter-version>0.2.17</code> &middot; Testado com DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Versão atual do plugin: <code data-adapter-version>0.2.18</code> &middot; Testado com DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -326,6 +326,15 @@ Desinstalar: `node src/install/cli.mjs uninstall-grok`
 |---|---|
 | `dsh_run_worker` | Despacho bloqueante de tarefa (`tier`: flash/pro, `effort`: off/high/max, `cwd`, `worker`), aguarda o resultado |
 | `dsh_spawn_worker` | Despacho assíncrono, retorna o id do job (para fan-out paralelo); colete os resultados com `dsh_worker_result` |
+| `dsh_worker_watch` | Acompanhar eventos ao vivo de um job em execução com um cursor |
+| `dsh_worker_log` | Ler o log limitado de eventos step/tool/text/turn de um job |
+| `dsh_worker_message` | Direcionar, interromper ou enfileirar uma mensagem para um worker em execução (`steer`/`interrupt`/`queue`), com `client_message_id` opcional para deduplicação |
+| `dsh_worker_diff` | Ver quais arquivos um worker alterou (resumo de `workspaceChanges` por turno); passe `index` para o diff de um arquivo |
+| `dsh_worker_inbox` | Inspecionar a caixa de entrada pendente de um worker em execução; retirar ou editar uma mensagem ainda não reivindicada |
+| `dsh_worker_history` | Consultar o histórico persistente de workers com filtros, paginação e estatísticas |
+| `dsh_worker_worktree` | Listar os git worktrees de um repositório ou remover um criado por um dispatch isolado |
+| `dsh_worker_continue` | Continuar um worker concluído na mesma sessão |
+| `dsh_worker_probe` | Testar um provider/model configurado com uma requisição mínima |
 | `dsh_worker_status` | Progresso em tempo real de todos os jobs (turn/step/ferramenta atual/token) + bloqueios consultivos de cwd |
 | `dsh_worker_result` | Busca o resultado; pode especificar `wait_seconds` para aguardar |
 | `dsh_worker_cancel` | Cancela o job especificado e encerra o processo do runtime |
@@ -338,7 +347,7 @@ O progresso também é espelhado em `~/.config/dsh-adapter/status.d/` (um arquiv
 Todo despacho é verificado antes de qualquer coisa ser iniciada — recusas são erros legíveis, nunca filas silenciosas:
 
 - **Cadeia de origem**: cada despacho acrescenta um salto à cadeia de origem worker→worker. Aninhamento mais profundo que o limite (`origin_depth_limit`, padrão 3) é recusado, assim como qualquer ciclo (o mesmo backend + cwd aparecendo duas vezes) — a proteção que impede a autoamplificação recursiva de workers.
-- **Bloqueio consultivo de cwd**: um worker em execução por workspace. Um segundo despacho para um workspace ocupado é recusado com o id do job detentor, o backend e a hora de início — espere ele terminar, cancele-o com `dsh_worker_cancel` ou passe `allow_concurrent_cwd: true` (apenas tarefas de somente leitura).
+- **Bloqueio consultivo de cwd**: um worker em execução por workspace. Um segundo despacho para um workspace ocupado é recusado com o id do job detentor, o backend e a hora de início — espere ele terminar, cancele-o com `dsh_worker_cancel` ou passe `allow_concurrent_cwd: true` (apenas tarefas de somente leitura). (agora exige role: "reviewer", apenas no modo hub)
 
 ## Playbook de despacho
 

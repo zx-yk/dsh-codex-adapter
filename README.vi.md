@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Phiên bản plugin hiện tại: <code data-adapter-version>0.2.17</code> &middot; Đã kiểm thử với DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Phiên bản plugin hiện tại: <code data-adapter-version>0.2.18</code> &middot; Đã kiểm thử với DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -326,6 +326,15 @@ Gỡ cài đặt: `node src/install/cli.mjs uninstall-grok`
 |---|---|
 | `dsh_run_worker` | Điều phối tác vụ kiểu blocking (`tier`: flash/pro, `effort`: off/high/max, `cwd`, `worker`), chờ kết quả |
 | `dsh_spawn_worker` | Điều phối tác vụ bất đồng bộ, trả về job id (cho fan-out song song); thu kết quả bằng `dsh_worker_result` |
+| `dsh_worker_watch` | Theo dõi sự kiện trực tiếp của job đang chạy bằng con trỏ |
+| `dsh_worker_log` | Đọc nhật ký sự kiện step/tool/text/turn có giới hạn của một job |
+| `dsh_worker_message` | Điều hướng, ngắt hoặc xếp hàng tin nhắn cho worker đang chạy (`steer`/`interrupt`/`queue`), `client_message_id` tùy chọn để chống trùng |
+| `dsh_worker_diff` | Xem worker đã sửa những tệp nào (tóm tắt `workspaceChanges` theo lượt); truyền `index` để lấy diff một tệp |
+| `dsh_worker_inbox` | Kiểm tra hộp thư đang chờ của worker đang chạy; rút hoặc sửa một tin nhắn chưa được nhận |
+| `dsh_worker_history` | Truy vấn lịch sử worker được lưu với bộ lọc, phân trang và thống kê |
+| `dsh_worker_worktree` | Liệt kê git worktree của kho hoặc xóa một cái do dispatch cô lập tạo |
+| `dsh_worker_continue` | Tiếp tục worker đã xong trong cùng phiên |
+| `dsh_worker_probe` | Kiểm tra provider/model đã cấu hình bằng một yêu cầu nhỏ |
 | `dsh_worker_status` | Tiến trình thời gian thực của mọi job (turn/bước/công cụ hiện tại/token) + cwd advisory locks |
 | `dsh_worker_result` | Lấy kết quả, có thể chỉ định `wait_seconds` để chờ |
 | `dsh_worker_cancel` | Hủy job được chỉ định, chấm dứt process runtime của nó |
@@ -338,7 +347,7 @@ Tiến trình đồng thời được phản chiếu vào `~/.config/dsh-adapter
 Mọi lần điều phối đều được kiểm tra trước khi bất cứ thứ gì được khởi tạo — các lời từ chối là lỗi có thể đọc được, không bao giờ là hàng đợi âm thầm:
 
 - **Origin chain**: Mỗi lần điều phối thêm một hop vào origin chain worker→worker. Việc lồng sâu hơn giới hạn (`origin_depth_limit`, mặc định 3) bị từ chối, và mọi vòng lặp cũng vậy (cùng backend + cwd xuất hiện hai lần) — lớp bảo vệ chặn việc worker tự khuếch đại đệ quy.
-- **cwd advisory lock**: một worker đang chạy cho mỗi workspace. Lần điều phối thứ hai vào workspace đang bị giữ bị từ chối kèm job id, backend và thời gian bắt đầu của người giữ — hãy chờ nó xong, hủy bằng `dsh_worker_cancel`, hoặc truyền `allow_concurrent_cwd: true` (chỉ cho tác vụ chỉ đọc).
+- **cwd advisory lock**: một worker đang chạy cho mỗi workspace. Lần điều phối thứ hai vào workspace đang bị giữ bị từ chối kèm job id, backend và thời gian bắt đầu của người giữ — hãy chờ nó xong, hủy bằng `dsh_worker_cancel`, hoặc truyền `allow_concurrent_cwd: true` (chỉ cho tác vụ chỉ đọc). (nay yêu cầu role: "reviewer", chỉ chế độ hub)
 
 ## Playbook điều phối
 

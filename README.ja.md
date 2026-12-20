@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 現行プラグインリリース: <code data-adapter-version>0.2.17</code> &middot; 動作確認済み DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 現行プラグインリリース: <code data-adapter-version>0.2.18</code> &middot; 動作確認済み DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -324,6 +324,15 @@ node src/install/cli.mjs grok
 |---|---|
 | `dsh_run_worker` | ブロッキングタスクディスパッチ (`tier`: flash/pro、`effort`: off/high/max、`cwd`、`worker`)。結果を待機します |
 | `dsh_spawn_worker` | 非同期ディスパッチ。ジョブ id を返します (並列 fan-out 用)。結果は `dsh_worker_result` で収集します |
+| `dsh_worker_watch` | 実行中のジョブのライブイベントをカーソルで追跡 |
+| `dsh_worker_log` | 1 ジョブの有界な step/tool/text/turn イベントログを読む |
+| `dsh_worker_message` | 実行中の worker にメッセージを steer/interrupt/queue（`steer`/`interrupt`/`queue`）、任意の `client_message_id` で重複排除 |
+| `dsh_worker_diff` | worker が変更したファイルを確認（ターンごとの `workspaceChanges` 要約）。`index` で 1 ファイルの diff |
+| `dsh_worker_inbox` | 実行中の worker の保留中 inbox を確認。未取得のメッセージを撤回または編集 |
+| `dsh_worker_history` | フィルタ・ページネーション・統計付きで永続化された worker 履歴を検索 |
+| `dsh_worker_worktree` | リポジトリの git worktree を一覧表示、または隔離ディスパッチが作成したものを削除 |
+| `dsh_worker_continue` | 終了した worker を同じセッションで続行 |
+| `dsh_worker_probe` | 設定済みの provider/model を小さなリクエストでテスト |
 | `dsh_worker_status` | 全ジョブのリアルタイム進捗を照会 (turn/step/現在のツール/トークン) + cwd アドバイザリロック |
 | `dsh_worker_result` | 結果を取得。`wait_seconds` を指定して待機できます |
 | `dsh_worker_cancel` | 指定したジョブをキャンセルし、そのランタイムプロセスを終了します |
@@ -336,7 +345,7 @@ node src/install/cli.mjs grok
 すべてのディスパッチは、何かが起動する前にチェックされます — 拒否は読みやすいエラーであり、黙ってキューに入ることは決してありません:
 
 - **Origin chain**: 各ディスパッチは worker→worker の origin chain に 1 ホップを追加します。上限 (`origin_depth_limit`、デフォルト 3) より深いネスティングは拒否され、循環 (同じ backend + cwd が 2 回出現すること) も同様です — 再帰的な worker の自己増幅を止めるガードです。
-- **cwd アドバイザリロック**: ワークスペースごとに実行中の worker は 1 つです。保持されているワークスペースへの 2 つ目のディスパッチは、保持者のジョブ id、backend、開始時刻とともに拒否されます — それが落ち着くまで待つか、`dsh_worker_cancel` でキャンセルするか、`allow_concurrent_cwd: true` を渡してください (読み取り専用タスクのみ)。
+- **cwd アドバイザリロック**: ワークスペースごとに実行中の worker は 1 つです。保持されているワークスペースへの 2 つ目のディスパッチは、保持者のジョブ id、backend、開始時刻とともに拒否されます — それが落ち着くまで待つか、`dsh_worker_cancel` でキャンセルするか、`allow_concurrent_cwd: true` を渡してください (読み取り専用タスクのみ)。 (role: "reviewer" が必要、ハブモードのみ)
 
 ## ディスパッチプレイブック
 

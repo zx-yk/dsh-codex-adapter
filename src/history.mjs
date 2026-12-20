@@ -53,6 +53,15 @@ export function historyRecord(job) {
     tokens: job.tokens ?? null,
     toolCalls: job.toolCalls ?? null,
     turn: job.turn ?? null,
+    // P1/P2 metadata: additive and bounded so the history board can show the
+    // role / isolation / budget / diff summary of a past job. Object columns
+    // are kept as objects (never stringified into a text column), matching the
+    // existing tokens/questions precedent.
+    ...(job.role === undefined || job.role === 'developer' ? {} : { role: asText(job.role) }),
+    ...(job.worktree === undefined ? {} : { worktree: job.worktree }),
+    ...(job.budget === undefined ? {} : { budget: job.budget }),
+    ...(job.changedFiles === undefined ? {} : { changed_files: job.changedFiles }),
+    ...(job.messageLog === undefined ? {} : { message_log: job.messageLog.slice(-20) }),
     ...(job.questions === undefined ? {} : { questions: job.questions }),
   };
 }

@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Geçerli eklenti sürümü: <code data-adapter-version>0.2.17</code> &middot; DSH <code>0.2.2-rc.1+</code> ile test edildi</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Geçerli eklenti sürümü: <code data-adapter-version>0.2.18</code> &middot; DSH <code>0.2.2-rc.1+</code> ile test edildi</sub>
 </p>
 
 <p align="center">
@@ -326,6 +326,15 @@ Kaldırma: `node src/install/cli.mjs uninstall-grok`
 |---|---|
 | `dsh_run_worker` | Bloklayan görev gönderimi (`tier`: flash/pro, `effort`: off/high/max, `cwd`, `worker`), sonucu bekler |
 | `dsh_spawn_worker` | Eşzamansız görev gönderimi, iş kimliği döndürür (paralel fan-out için); sonuçları `dsh_worker_result` ile toplayın |
+| `dsh_worker_watch` | Çalışan bir işin canlı olaylarını imleçle izle |
+| `dsh_worker_log` | Bir işin sınırlı step/tool/text/turn olay günlüğünü oku |
+| `dsh_worker_message` | Çalışan bir worker'a mesaj yönlendir, kes veya kuyruğa al (`steer`/`interrupt`/`queue`), isteğe bağlı `client_message_id` ile tekilleştir |
+| `dsh_worker_diff` | Worker'ın hangi dosyaları değiştirdiğini gör (tur başına `workspaceChanges` özeti); tek dosya diff'i için `index` ver |
+| `dsh_worker_inbox` | Çalışan bir worker'ın bekleyen gelen kutusunu incele; henüz alınmamış bir mesajı geri çek veya düzenle |
+| `dsh_worker_history` | Kalıcı worker geçmişini filtre, sayfalama ve istatistikle sorgula |
+| `dsh_worker_worktree` | Bir deponun git worktree'lerini listele veya izole bir gönderimin oluşturduğunu kaldır |
+| `dsh_worker_continue` | Tamamlanmış bir worker'ı aynı oturumda sürdür |
+| `dsh_worker_probe` | Yapılandırılmış bir provider/modeli küçük bir istekle test et |
 | `dsh_worker_status` | Tüm işlerin gerçek zamanlı ilerlemesi (turn/step/geçerli araç/token) + cwd advisory lock'ları |
 | `dsh_worker_result` | Sonucu getirir, beklemek için `wait_seconds` belirtilebilir |
 | `dsh_worker_cancel` | Belirtilen işi iptal eder, runtime sürecini sonlandırır |
@@ -338,7 +347,7 @@ Kaldırma: `node src/install/cli.mjs uninstall-grok`
 Her gönderim, herhangi bir şey başlamadan önce kontrol edilir — reddetmeler okunabilir hatalardır, asla sessiz kuyruklar değildir:
 
 - **Origin chain**: Her gönderim, worker→worker origin zincirine bir hop ekler. Sınırdan daha derin iç içe geçme (`origin_depth_limit`, varsayılan 3) reddedilir; aynı şekilde herhangi bir döngü de (aynı backend + cwd'nin iki kez görünmesi) — özyinelemeli worker kendi kendini büyütmesini durduran koruma.
-- **cwd advisory lock**: workspace başına bir çalışan worker. Tutulan bir workspace'e ikinci bir gönderim, tutanın iş kimliği, backend'i ve başlangıç zamanıyla reddedilir — bitmesini bekleyin, `dsh_worker_cancel` ile iptal edin veya `allow_concurrent_cwd: true` geçin (yalnızca salt okunur görevler).
+- **cwd advisory lock**: workspace başına bir çalışan worker. Tutulan bir workspace'e ikinci bir gönderim, tutanın iş kimliği, backend'i ve başlangıç zamanıyla reddedilir — bitmesini bekleyin, `dsh_worker_cancel` ile iptal edin veya `allow_concurrent_cwd: true` geçin (yalnızca salt okunur görevler). (artık role: "reviewer" gerektirir, yalnızca hub modu)
 
 ## Gönderim playbook'u
 

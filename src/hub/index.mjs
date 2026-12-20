@@ -476,6 +476,13 @@ export class WorkerRegistry {
       throw new Error('role must be developer | reviewer');
     }
     const role = roleRaw === 'reviewer' ? 'reviewer' : 'developer';
+    // allow_concurrent_cwd is documented as read-only fan-out, but nothing
+    // enforced it: a developer with allow_concurrent_cwd: true was admitted
+    // alongside a writer and could corrupt the same tree. Fail closed unless
+    // the caller actually asked for the read-only reviewer role.
+    if (allowConcurrentCwd && role !== 'reviewer') {
+      throw new Error('allow_concurrent_cwd requires role=reviewer (concurrent writers corrupt one workspace); pass role: "reviewer" or drop allow_concurrent_cwd');
+    }
     if (idempotencyKey !== undefined) {
       if (typeof idempotencyKey !== 'string' || idempotencyKey.trim() === '' || idempotencyKey.length > 200) throw new Error('idempotency_key must be a non-empty string up to 200 chars');
       const prior = this.idempotency.get(idempotencyKey);

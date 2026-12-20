@@ -40,7 +40,7 @@ Bad: "fix the auth bug". Good: "In /abs/path/repo/src/auth.ts the token refresh 
 
 - Default: one worker per repo/workspace. The cwd advisory lock enforces this — a second dispatch into a held workspace is refused with the holder's job id, not queued.
 - Parallel workers in one repo are only safe with explicitly disjoint file territories AND a named owner for every seam where the two halves meet. Unowned seams are where integration gaps happen; write the seam owner's name into each brief.
-- allow_concurrent_cwd: true is only for read-only tasks. It is never a license for two writers.
+- allow_concurrent_cwd: true is only for read-only fan-out and now requires role: "reviewer" (hub mode only); a developer with allow_concurrent_cwd is refused. It is never a license for two writers.
 
 ## 4. Verifying results
 
