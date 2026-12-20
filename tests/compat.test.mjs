@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hostCompatibility, compareHost, TESTED_HOST } from '../src/compat.mjs';
+import { hostCompatibility, compareHost, hostVersionFromContext, TESTED_HOST } from '../src/compat.mjs';
 
 test('the tested host is supported', () => {
   const c = hostCompatibility(TESTED_HOST);
@@ -23,4 +23,32 @@ test('unknown host version is not refused', () => {
 test('compareHost handles prereleases', () => {
   assert.equal(compareHost('0.2.2-rc.5', '0.2.2-rc.1'), 1);
   assert.equal(compareHost('0.2.2', '0.2.2-rc.5'), 1);
+});
+
+test('hostVersionFromContext never throws on a DSH 0.3 Context that requires inject', () => {
+  // A real DSH 0.3 Context throws "cannot get property ... without inject" when
+  // an un-injected service is read directly. /doctor called hostVersionFromContext(ctx)
+  // and answered 500 on a live host because of it.
+  // The last candidate reads process.env.DSH_VERSION, so isolate the test from
+  // an ambient value in the environment.
+  const saved = process.env.DSH_VERSION;
+  delete process.env.DSH_VERSION;
+  try {
+    const hostile = new Proxy({}, { get() { throw new Error('cannot get property "version" without inject'); } });
+    assert.equal(hostVersionFromContext(hostile), null);
+    // A plain object / older host still reports its version.
+    assert.equal(hostVersionFromContext({ version: '0.3.0-rc.4' }), '0.3.0-rc.4');
+    assert.equal(hostVersionFromContext({ get: (k) => (k === 'app' ? { version: '0.2.2-rc.5' } : undefined) }), '0.2.2-rc.5');
+  } finally {
+    if (saved === undefined) delete process.env.DSH_VERSION;
+    else process.env.DSH_VERSION = saved;
+  }
+});
+
+test('a webServer host IP is never reported as a host version', () => {
+  // ctx.get('webServer')?.host is a bind address such as 127.0.0.1, not a
+  // version; it used to be a candidate and would have made /doctor report
+  // host.version="127.0.0.1".
+  const ctx = { get: (k) => (k === 'webServer' ? { host: '127.0.0.1' } : undefined) };
+  assert.equal(hostVersionFromContext(ctx), null);
 });

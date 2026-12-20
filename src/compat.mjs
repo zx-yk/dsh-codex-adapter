@@ -43,12 +43,17 @@ export function hostCompatibility(version) {
 }
 
 export function hostVersionFromContext(ctx) {
+  // DSH 0.3's Context throws on reading a property that was not injected
+  // (e.g. "cannot get property \"version\" without inject"). Every lookup is
+  // therefore guarded so /doctor reports an unknown host version instead of
+  // failing with 500.
+  const read = (fn) => { try { return fn(); } catch { return undefined; } };
   const candidates = [
-    ctx?.version,
-    ctx?.app?.version,
-    ctx?.get?.('app')?.version,
-    ctx?.get?.('host')?.version,
-    process.env.DSH_VERSION,
+    read(() => ctx?.version),
+    read(() => ctx?.app?.version),
+    read(() => ctx?.get?.('app')?.version),
+    read(() => ctx?.get?.('host')?.version),
+    read(() => process.env.DSH_VERSION),
   ];
   return candidates.find((v) => typeof v === 'string' && v.trim() !== '')?.trim() ?? null;
 }
