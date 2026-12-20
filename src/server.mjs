@@ -22,7 +22,7 @@ import { dispatchFailure, classifyHubError, createIdempotencyCache } from './res
 // switch to the plugin's own directory before any dispatch.
 const sandboxTemp = prepareSandboxTemp();
 
-const server = new McpServer({ name: 'dsh-adapter', version: '0.2.21' });
+const server = new McpServer({ name: 'dsh-adapter', version: '0.2.22' });
 
 const tierSchema = z.enum(['flash', 'pro']).optional().describe('Worker model tier. flash = mechanical, well-scoped work (single-file edits, lookups, formatting); pro = multi-file changes, debugging, design judgment. Omit to use the session default. Ignored when worker= is set.');
 const effortSchema = z.enum(['off', 'high', 'max']).optional().describe('Reasoning effort for the worker. Omit to use the session default. With worker= it only applies when passed explicitly and the profile supports it (agy maps to low/medium/high).');
@@ -1250,6 +1250,106 @@ server.registerTool('dsh_mission_remove', {
 }, async ({ mission_id }) => {
   if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
   try { return text(await hub.missionRemove(mission_id)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+// ---------------------------------------------------------------------------
+// Durable memory, skill notes and event hooks
+// ---------------------------------------------------------------------------
+
+server.registerTool('dsh_memory_save', {
+  title: 'Save a memory or skill note',
+  description: 'Create or update a durable memory (a fact/convention to recall) or skill (a reusable instruction block). Stored under ~/.config/dsh-adapter/memory.json. Requires the hub.',
+  inputSchema: {
+    id: z.string().optional(),
+    kind: z.enum(['memory', 'skill']).optional(),
+    name: z.string(),
+    content: z.string(),
+    tags: z.array(z.string()).optional(),
+  },
+}, async (args) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.memorySave(args)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_memory_list', {
+  title: 'List memories and skills',
+  description: 'List durable memory/skill entries, optionally filtered by kind or searched with q. Requires the hub.',
+  inputSchema: {
+    kind: z.enum(['memory', 'skill']).optional(),
+    q: z.string().optional(),
+  },
+}, async ({ kind, q }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(q ? await hub.memorySearch(q, kind) : await hub.memoryList(kind)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_memory_remove', {
+  title: 'Remove a memory or skill',
+  description: 'Delete one durable memory/skill entry by id. Requires the hub.',
+  inputSchema: { id: z.string() },
+}, async ({ id }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.memoryRemove(id)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_hook_save', {
+  title: 'Save an event hook',
+  description: 'Create or update a hook that dispatches a follow-up worker job when a job settles (job.settled/job.done/job.failed/job.cancelled). match filters by status/tier/source/role. Requires the hub.',
+  inputSchema: {
+    id: z.string().optional(),
+    name: z.string(),
+    event: z.enum(['job.settled', 'job.done', 'job.failed', 'job.cancelled']).optional(),
+    match: z.object({
+      status: z.enum(['done', 'failed', 'cancelled', 'needs_input']).optional(),
+      tier: z.enum(['flash', 'pro']).optional(),
+      source: z.string().optional(),
+      role: z.enum(['developer', 'reviewer']).optional(),
+    }).optional(),
+    task: z.string(),
+    cwd: z.string().optional(),
+    tier: z.enum(['flash', 'pro']).optional(),
+    effort: z.enum(['off', 'high', 'max']).optional(),
+    role: z.enum(['developer', 'reviewer']).optional(),
+    budget: budgetSchema,
+    enabled: z.boolean().optional(),
+  },
+}, async (args) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.hookSave(args)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_hook_list', {
+  title: 'List event hooks',
+  description: 'List durable event hooks with their last run status. Requires the hub.',
+  inputSchema: {},
+}, async () => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.hooksList()); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_hook_remove', {
+  title: 'Remove an event hook',
+  description: 'Delete an event hook by id. Requires the hub.',
+  inputSchema: { hook_id: z.string() },
+}, async ({ hook_id }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.hookRemove(hook_id)); }
+  catch (err) { return text({ error: err?.message ?? String(err) }); }
+});
+
+server.registerTool('dsh_hook_toggle', {
+  title: 'Enable or disable an event hook',
+  description: 'Enable or disable an event hook without deleting it. Requires the hub.',
+  inputSchema: { hook_id: z.string(), enabled: z.boolean() },
+}, async ({ hook_id, enabled }) => {
+  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+  try { return text(await hub.hookToggle(hook_id, enabled)); }
   catch (err) { return text({ error: err?.message ?? String(err) }); }
 });
 await server.connect(new StdioServerTransport());

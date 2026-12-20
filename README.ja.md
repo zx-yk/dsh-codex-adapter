@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 現行プラグインリリース: <code data-adapter-version>0.2.21</code> &middot; 動作確認済み DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 現行プラグインリリース: <code data-adapter-version>0.2.22</code> &middot; 動作確認済み DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -357,6 +357,13 @@ node src/install/cli.mjs grok
 | `dsh_mission_add_task` | Add a task to a mission (optional dependencies) |
 | `dsh_mission_update_task` | Update a task status, link a job id, or append a note |
 | `dsh_mission_remove` | Delete a mission and its tasks |
+| `dsh_memory_save` | Save or update a memory or skill entry (kind=memory or skill) |
+| `dsh_memory_list` | List or search memory and skill entries |
+| `dsh_memory_remove` | Delete one memory or skill entry |
+| `dsh_hook_save` | Save or update an event hook (dispatch a follow-up task when a job settles) |
+| `dsh_hook_list` | List event hooks with their last run status |
+| `dsh_hook_remove` | Delete an event hook |
+| `dsh_hook_toggle` | Enable or disable an event hook |
 | `dsh_worker_status` | 全ジョブのリアルタイム進捗を照会 (turn/step/現在のツール/トークン) + cwd アドバイザリロック |
 | `dsh_worker_result` | 結果を取得。`wait_seconds` を指定して待機できます |
 | `dsh_worker_cancel` | 指定したジョブをキャンセルし、そのランタイムプロセスを終了します |

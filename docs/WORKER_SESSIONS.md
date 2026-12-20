@@ -43,6 +43,13 @@ surface lets an orchestrator follow, steer, continue and inspect that session.
 | `dsh_mission_add_task` | Add a task to a mission (optional dependencies) |
 | `dsh_mission_update_task` | Update a task status, link a job id, or append a note |
 | `dsh_mission_remove` | Delete a mission and its tasks |
+| `dsh_memory_save` | Save or update a memory or skill entry (kind=memory or skill) |
+| `dsh_memory_list` | List or search memory and skill entries |
+| `dsh_memory_remove` | Delete one memory or skill entry |
+| `dsh_hook_save` | Save or update an event hook (dispatch a follow-up task when a job settles) |
+| `dsh_hook_list` | List event hooks with their last run status |
+| `dsh_hook_remove` | Delete an event hook |
+| `dsh_hook_toggle` | Enable or disable an event hook |
 
 ## Message delivery ledger and queue mode
 

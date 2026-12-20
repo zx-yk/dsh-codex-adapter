@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.21</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.22</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
 </p>
 
 <p align="center">
@@ -187,6 +187,13 @@ spawn ds-pro 审查 db/migrations 下的迁移并列出风险
 | `dsh_mission_add_task` | 给 mission 添加任务（可带依赖） |
 | `dsh_mission_update_task` | 更新任务状态、关联 job id 或追加备注 |
 | `dsh_mission_remove` | 删除 mission 及其任务 |
+| `dsh_memory_save` | 保存或更新记忆/技能条目（kind=memory 或 skill） |
+| `dsh_memory_list` | 列出或搜索记忆与技能条目 |
+| `dsh_memory_remove` | 删除一条记忆/技能条目 |
+| `dsh_hook_save` | 保存或更新事件钩子（job 结束时自动派发后续任务） |
+| `dsh_hook_list` | 列出事件钩子及其最近运行状态 |
+| `dsh_hook_remove` | 删除事件钩子 |
+| `dsh_hook_toggle` | 启用或停用事件钩子 |
 
 ## 档位、路由与能力
 

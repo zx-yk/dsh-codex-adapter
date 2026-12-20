@@ -60,6 +60,13 @@ const EXPECTED_TOOLS = [
   'dsh_mission_add_task',
   'dsh_mission_update_task',
   'dsh_mission_remove',
+  'dsh_memory_save',
+  'dsh_memory_list',
+  'dsh_memory_remove',
+  'dsh_hook_save',
+  'dsh_hook_list',
+  'dsh_hook_remove',
+  'dsh_hook_toggle',
 ];
 
 function fail(msg) {

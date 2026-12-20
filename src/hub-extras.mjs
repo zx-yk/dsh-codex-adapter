@@ -8,6 +8,8 @@ import { createWorkflowStore } from './workflows.mjs';
 import { createCheckpoint, restoreCheckpoint, listCheckpoints, getCheckpoint, removeCheckpoint, cleanupOldCheckpoints } from './checkpoints.mjs';
 import { createScheduleStore } from './schedules.mjs';
 import { createMissionStore } from './missions.mjs';
+import { createMemoryStore } from './memory.mjs';
+import { createHookStore } from './hooks.mjs';
 
 const CONFIG_DIR = join(homedir(), '.config', 'dsh-adapter');
 
@@ -72,6 +74,8 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
     }),
   });
   const missionStore = createMissionStore({ file: join(configDir, 'missions.json') });
+  const memoryStore = createMemoryStore({ file: join(configDir, 'memory.json') });
+  const hookStore = createHookStore({ file: join(configDir, 'hooks.json') });
   const gate = (req, res) => {
     const rejection = requestRejectionFor(ctx, req);
     if (rejection !== undefined) { sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' }); return true; }
@@ -284,5 +288,87 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
     return sendJson(res, 404, { ok: false, error: 'unknown mission action' });
   }, 'prefix');
 
-  return { disposers, store, checkpointDir, scheduleStore, missionStore };
+
+  // ---- memory and skills ------------------------------------------------
+  route('/memory', async (req, res) => {
+    if (req.method === 'GET') {
+      const url = new URL(req.url, 'http://localhost');
+      const q = url.searchParams.get('q');
+      const kind = url.searchParams.get('kind') || undefined;
+      const entries = q ? memoryStore.search(q, { kind }) : memoryStore.list({ kind });
+      return sendJson(res, 200, { ok: true, entries });
+    }
+    if (req.method === 'POST') {
+      const body = await readBody(req);
+      return sendJson(res, 200, { ok: true, entry: memoryStore.save(body) });
+    }
+    return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
+  });
+  route('/memory/', async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const id = decodeURIComponent(url.pathname.slice(`${ROUTE_BASE}/memory/`.length).replace(/\/$/, ''));
+    if (!id) return sendJson(res, 400, { ok: false, error: 'memory id required' });
+    if (req.method === 'GET') {
+      const e = memoryStore.get(id);
+      return e ? sendJson(res, 200, { ok: true, entry: e }) : sendJson(res, 404, { ok: false, error: 'no such entry' });
+    }
+    if (req.method === 'DELETE') {
+      return memoryStore.remove(id) ? sendJson(res, 200, { ok: true, removed: true }) : sendJson(res, 404, { ok: false, error: 'no such entry' });
+    }
+    return sendJson(res, 405, { ok: false, error: 'GET or DELETE only' });
+  }, 'prefix');
+
+  // ---- hooks ------------------------------------------------------------
+  route('/hooks', async (req, res) => {
+    if (req.method === 'GET') return sendJson(res, 200, { ok: true, hooks: hookStore.list() });
+    if (req.method === 'POST') {
+      const body = await readBody(req);
+      return sendJson(res, 200, { ok: true, hook: hookStore.save(body) });
+    }
+    return sendJson(res, 405, { ok: false, error: 'GET or POST only' });
+  });
+  route('/hooks/', async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const rest = url.pathname.slice(`${ROUTE_BASE}/hooks/`.length).split('/').filter(Boolean);
+    const id = decodeURIComponent(rest[0] ?? '');
+    const action = rest[1] ?? '';
+    if (!id) return sendJson(res, 400, { ok: false, error: 'hook id required' });
+    if (!action && req.method === 'GET') {
+      const h = hookStore.get(id);
+      return h ? sendJson(res, 200, { ok: true, hook: h }) : sendJson(res, 404, { ok: false, error: 'no such hook' });
+    }
+    if (!action && req.method === 'DELETE') {
+      return hookStore.remove(id) ? sendJson(res, 200, { ok: true, removed: true }) : sendJson(res, 404, { ok: false, error: 'no such hook' });
+    }
+    if (req.method === 'POST' && action === 'enable') {
+      const h = hookStore.setEnabled(id, true);
+      return h ? sendJson(res, 200, { ok: true, hook: h }) : sendJson(res, 404, { ok: false, error: 'no such hook' });
+    }
+    if (req.method === 'POST' && action === 'disable') {
+      const h = hookStore.setEnabled(id, false);
+      return h ? sendJson(res, 200, { ok: true, hook: h }) : sendJson(res, 404, { ok: false, error: 'no such hook' });
+    }
+    return sendJson(res, 404, { ok: false, error: 'unknown hook action' });
+  }, 'prefix');
+
+  // Fire matching hooks when a job settles. Best-effort: a failing hook must
+  // never break the job lifecycle.
+  const fireHooks = async (jobView) => {
+    try {
+      await hookStore.fire(jobView, async (spec) => hub.spawn({
+        task: spec.task,
+        tier: spec.tier ?? 'flash',
+        effort: spec.effort ?? 'high',
+        cwd: spec.cwd ?? process.cwd(),
+        source: 'hook',
+        timeout_seconds: 1800,
+        ...(spec.role === undefined ? {} : { role: spec.role }),
+        ...(spec.budget === undefined ? {} : { budget: spec.budget }),
+        origin_chain: [{ source: 'hook', backend: 'hub', cwd: spec.cwd ?? process.cwd() }],
+        origin_depth: 1,
+      }));
+    } catch { /* hooks are best-effort */ }
+  };
+
+  return { disposers, store, checkpointDir, scheduleStore, missionStore, memoryStore, hookStore, fireHooks };
 }

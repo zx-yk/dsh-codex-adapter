@@ -196,4 +196,16 @@ export const hub = {
   missionAddTask: (id, task) => call(`/missions/${encodeURIComponent(String(id))}/tasks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(task) }).then((b) => b.task),
   missionUpdateTask: (id, taskId, patch) => call(`/missions/${encodeURIComponent(String(id))}/tasks/${encodeURIComponent(String(taskId))}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }).then((b) => b.task),
   missionSummary: (id) => call(`/missions/${encodeURIComponent(String(id))}/summary`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((b) => b.summary),
+  // Durable memory and skill notes.
+  memoryList: (kind) => call('/memory' + (kind ? `?kind=${encodeURIComponent(kind)}` : '')).then((b) => b.entries),
+  memorySearch: (q, kind) => call('/memory?q=' + encodeURIComponent(String(q)) + (kind ? `&kind=${encodeURIComponent(kind)}` : '')).then((b) => b.entries),
+  memorySave: (entry) => call('/memory', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(entry) }).then((b) => b.entry),
+  memoryGet: (id) => call(`/memory/${encodeURIComponent(String(id))}`).then((b) => b.entry),
+  memoryRemove: (id) => call(`/memory/${encodeURIComponent(String(id))}`, { method: 'DELETE' }),
+  // Event hooks.
+  hooksList: () => call('/hooks').then((b) => b.hooks),
+  hookSave: (hook) => call('/hooks', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(hook) }).then((b) => b.hook),
+  hookGet: (id) => call(`/hooks/${encodeURIComponent(String(id))}`).then((b) => b.hook),
+  hookRemove: (id) => call(`/hooks/${encodeURIComponent(String(id))}`, { method: 'DELETE' }),
+  hookToggle: (id, enabled) => call(`/hooks/${encodeURIComponent(String(id))}/${enabled ? 'enable' : 'disable'}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((b) => b.hook),
 };

@@ -305,9 +305,15 @@ export class WorkerRegistry {
     this.shard.publish(jobs.map((j) => this.view(j)));
     // Persist each terminal job exactly once; the live board forgets on restart.
     this.recorded ??= readHistoryIds();
+    this.hookFired ??= new Set();
     for (const job of jobs) {
       if (!HISTORY_TERMINAL.has(job.status) || !job.endedAt || this.recorded.has(job.id)) continue;
       try { appendHistory(job); this.recorded.add(job.id); } catch { /* history is best-effort */ }
+      // Event hooks: fire once per settled job, best-effort, never blocking.
+      if (!this.hookFired.has(job.id) && typeof this.onSettled === 'function') {
+        this.hookFired.add(job.id);
+        try { Promise.resolve(this.onSettled(this.view(job, { withResult: true }))).catch(() => {}); } catch { /* best effort */ }
+      }
     }
   }
 
@@ -2144,7 +2150,9 @@ export async function apply(ctx) {
       },
     }));
 
-    registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRejectionFor, sendJson, readBody, disposers });
+    const extras = registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRejectionFor, sendJson, readBody, disposers });
+    // Event hooks: fire matching hooks when a job settles (best-effort).
+    hub.onSettled = extras?.fireHooks;
 
     return () => { for (const d of disposers.reverse()) d(); };
   });
