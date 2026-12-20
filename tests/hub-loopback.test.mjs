@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { hostHeaderName, isLoopbackRequest, requestRejectionFor } from '../src/hub/index.mjs';
+import * as hubModule from '../src/hub/index.mjs';
 
 const req = (remoteAddress, host, headers = {}) => ({
   socket: { remoteAddress },
@@ -76,6 +77,49 @@ test('every registered hub route applies the connection gate', async () => {
   const gates = (source.match(/requestRejectionFor\(ctx, req\)/g) ?? []).length;
   assert.ok(routes > 0, 'expected the hub to register routes');
   assert.equal(gates, routes + 1, `${routes} routes must each call requestRejectionFor`);
+});
+
+test('DSH 0.3: trusted non-browser loopback with the installation token passes', () => {
+  const { setHubToken } = hubModule;
+  setHubToken('a'.repeat(64));
+  const ctx = ctxWith({
+    isTrustedRequest: () => true,
+    admit: () => { throw new Error('should not be called for non-browser'); },
+  });
+  assert.equal(requestRejectionFor(ctx, req('127.0.0.1', '127.0.0.1:52524', { 'x-dsh-adapter-token': 'a'.repeat(64) })), undefined);
+  assert.equal(requestRejectionFor(ctx, req('127.0.0.1', '127.0.0.1:52524', { 'x-dsh-adapter-token': 'b'.repeat(64) })), 401);
+  assert.equal(requestRejectionFor(ctx, req('127.0.0.1', '127.0.0.1:52524')), 401);
+  setHubToken('');
+});
+
+test('DSH 0.3: untrusted source is refused even with the token', () => {
+  hubModule.setHubToken('c'.repeat(64));
+  const ctx = ctxWith({ isTrustedRequest: () => false, admit: () => ({}) });
+  assert.equal(requestRejectionFor(ctx, req('127.0.0.1', '127.0.0.1:52524', { 'x-dsh-adapter-token': 'c'.repeat(64) })), 403);
+  hubModule.setHubToken('');
+});
+
+test('DSH 0.3: a browser request is admitted by the DSH credential, not the hub token', () => {
+  hubModule.setHubToken('d'.repeat(64));
+  const ctx = ctxWith({
+    isTrustedRequest: () => true,
+    admit: () => ({ peer: { id: 'p1' } }),
+  });
+  // Cookie-bearing browser request with no x-dsh-adapter-token: DSH admitted it.
+  assert.equal(requestRejectionFor(ctx, req('127.0.0.1', '127.0.0.1:52524', { cookie: 'dsh-auth-x=y' })), undefined);
+  // A browser request DSH refuses stays refused.
+  const denied = ctxWith({ isTrustedRequest: () => true, admit: () => ({ rejection: 401 }) });
+  assert.equal(requestRejectionFor(denied, req('127.0.0.1', '127.0.0.1:52524', { cookie: 'dsh-auth-x=y' })), 401);
+  hubModule.setHubToken('');
+});
+
+test('every hub route declares auth: anonymous so DSH 0.3 does not pre-reject local MCP calls', async () => {
+  const { readFileSync } = await import('node:fs');
+  const source = readFileSync(new URL('../src/hub/index.mjs', import.meta.url), 'utf8');
+  const routes = (source.match(/webServer\.register\(\{/g) ?? []).length;
+  const auth = (source.match(/auth: 'anonymous'/g) ?? []).length;
+  assert.ok(routes > 0, 'expected the hub to register routes');
+  assert.equal(auth, routes, 'every route must declare auth: anonymous');
 });
 
 test('a real loopback fetch passes; an Origin-bearing request stays rejected', async () => {

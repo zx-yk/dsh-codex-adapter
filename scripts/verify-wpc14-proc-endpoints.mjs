@@ -22,15 +22,26 @@
 // Every spawned process is cleaned up before exit.
 
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import {
   parsePid, procAlive, procCommand, isWorkerCommand, killWorkerProcess, ProcKillRefused, PROC_KILL_GRACE_MS,
 } from '../src/proc-kill.mjs';
 import { createShardWriter, readMergedStatus } from '../src/status-shard.mjs';
+import { readHubToken } from '../src/hub-token.mjs';
 
-const HUB = 'http://127.0.0.1:3080/_dsh/dsh-adapter';
+function resolveHubBase() {
+  if (process.env.DSH_ADAPTER_HUB) return String(process.env.DSH_ADAPTER_HUB).replace(/\/+$/, '') + '/_dsh/dsh-adapter';
+  try {
+    const cfg = JSON.parse(readFileSync(join(homedir(), '.config', 'dsh-adapter', 'config.json'), 'utf8'));
+    if (cfg.hub_url) return String(cfg.hub_url).replace(/\/+$/, '') + '/_dsh/dsh-adapter';
+  } catch {}
+  return 'http://127.0.0.1:3080/_dsh/dsh-adapter';
+}
+const HUB = resolveHubBase();
+const HUB_TOKEN = readHubToken();
+const authHeaders = (extra = {}) => ({ ...(HUB_TOKEN ? { 'x-dsh-adapter-token': HUB_TOKEN } : {}), ...extra });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const spawned = []; // every child we ever spawn, cleaned up in finally
 let failures = 0;
@@ -269,7 +280,7 @@ console.log('== 4. hub route handlers driven through apply(ctx) with a mock webS
     method,
     url,
     socket: { remoteAddress: remote },
-    headers: { host: '127.0.0.1:3080' },
+    headers: { host: '127.0.0.1:3080', ...(readHubToken() ? { 'x-dsh-adapter-token': readHubToken() } : {}) },
     async *[Symbol.asyncIterator]() { if (body !== undefined) yield Buffer.from(body); },
   });
   const call = async (name, method, url, body, remote) => {
@@ -313,10 +324,10 @@ console.log('== 4. hub route handlers driven through apply(ctx) with a mock webS
 console.log('== 5. live hub endpoints (' + HUB + ') ==');
 let routesLive = false;
 try {
-  const ping = await fetch(HUB + '/ping', { signal: AbortSignal.timeout(1500) });
+  const ping = await fetch(HUB + '/ping', { headers: authHeaders(), signal: AbortSignal.timeout(1500) });
   const pingBody = await ping.json();
   note('hub ping: ' + JSON.stringify(pingBody));
-  const probe = await fetch(HUB + '/proc-alive?pid=' + process.pid, { signal: AbortSignal.timeout(1500) });
+  const probe = await fetch(HUB + '/proc-alive?pid=' + process.pid, { headers: authHeaders(), signal: AbortSignal.timeout(1500) });
   const probeText = await probe.text();
   try {
     const probeBody = JSON.parse(probeText);
@@ -331,7 +342,7 @@ try {
 }
 if (routesLive) {
   const getJson = async (path, init = {}) => {
-    const res = await fetch(HUB + path, { signal: AbortSignal.timeout(15000), ...init });
+    const res = await fetch(HUB + path, { signal: AbortSignal.timeout(15000), ...init, headers: authHeaders(init.headers) });
     let body = null;
     try { body = await res.json(); } catch {}
     return { res, body };

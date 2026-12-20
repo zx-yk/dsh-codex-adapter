@@ -1336,9 +1336,38 @@ export function requestRejectionFor(ctx, req) {
   } catch {
     connection = undefined;
   }
+  // DSH 0.3 replaced connection.requestRejection() with the source-policy
+  // check isTrustedRequest() plus admit() (credential verification). Keep the
+  // old path for 0.2 hosts and use the new one when it is what we have.
+  if (connection !== undefined && typeof connection.requestRejection !== 'function'
+      && typeof connection.isTrustedRequest === 'function') {
+    let trusted = false;
+    try { trusted = connection.isTrustedRequest({ headers: req.headers }); } catch { trusted = false; }
+    if (!trusted) return 403;
+    if (hasBrowserMarkers(req)) {
+      // A browser request (panel / Web UI) must carry a valid DSH credential;
+      // admit() runs the same ordered credential verification the host uses.
+      // An admitted browser is NOT required to present the MCP installation
+      // token — it proved itself with its DSH cookie instead.
+      let admission;
+      try {
+        admission = typeof connection.admit === 'function'
+          ? connection.admit({ headers: req.headers, method: req.method, url: req.url })
+          : { rejection: 401 };
+      } catch { admission = { rejection: 403 }; }
+      if (admission?.rejection) return admission.rejection;
+      return undefined;
+    }
+    // The bundled MCP child is a local non-browser client: it proves itself
+    // with the installation token, not a browser cookie.
+    if (hubToken && String(req?.headers?.['x-dsh-adapter-token'] ?? '') !== hubToken) return 401;
+    return undefined;
+  }
   if (connection === undefined || typeof connection?.requestRejection !== 'function') {
     // Older DSH without the connection service: keep the previous loopback gate.
-    return isLoopbackRequest(req) ? undefined : 403;
+    if (!isLoopbackRequest(req)) return 403;
+    if (hubToken && String(req?.headers?.['x-dsh-adapter-token'] ?? '') !== hubToken) return 401;
+    return undefined;
   }
   let rejection;
   try {
@@ -1532,6 +1561,10 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/worker-probe`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
@@ -1548,6 +1581,10 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/ping`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
@@ -1561,6 +1598,10 @@ export async function apply(ctx) {
     // status shard uses for writer liveness (status-shard.mjs writerProcessAlive).
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/proc-alive`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
@@ -1584,6 +1625,10 @@ export async function apply(ctx) {
     // in the origin-guard style.
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/proc-kill`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
@@ -1623,6 +1668,10 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'prefix', path: `${ROUTE_BASE}/jobs`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
@@ -1777,6 +1826,10 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/config`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
@@ -1800,6 +1853,10 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/presets`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
@@ -1824,6 +1881,10 @@ export async function apply(ctx) {
     // worker config names it instead of redefining it.
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/providers`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
@@ -1859,6 +1920,10 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/update-status`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
@@ -1877,6 +1942,10 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/model-caps`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
@@ -1905,6 +1974,10 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/vision-models`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
@@ -1925,6 +1998,10 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/provider-test`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
@@ -1944,6 +2021,10 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/install/status`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
@@ -1958,6 +2039,10 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/install`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
@@ -1996,6 +2081,10 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/history`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
@@ -2020,6 +2109,10 @@ export async function apply(ctx) {
 
     disposers.push(webServer.register({
       kind: 'exact', path: `${ROUTE_BASE}/doctor`,
+      // The handler performs its own loopback + installation-token check
+      // (requestRejectionFor); anonymous keeps DSH 0.3's required-Peer gate
+      // from rejecting the local MCP client before the handler can run.
+      auth: 'anonymous',
       handler: async (req, res) => {
         const rejection = requestRejectionFor(ctx, req);
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
