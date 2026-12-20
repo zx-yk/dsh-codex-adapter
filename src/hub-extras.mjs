@@ -52,12 +52,12 @@ export function buildWorkflowStore(hub, { file } = {}) {
  * disposers. The caller supplies the shared auth gate and JSON helpers so the
  * exact same loopback/token policy applies to every route.
  */
-export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRejectionFor, sendJson, readBody, disposers }) {
-  const workflowFile = join(CONFIG_DIR, 'workflows.json');
+export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRejectionFor, sendJson, readBody, disposers, configDir = CONFIG_DIR, tickMs = 30_000 }) {
+  const workflowFile = join(configDir, 'workflows.json');
   const store = buildWorkflowStore(hub, { file: workflowFile });
-  const checkpointDir = join(CONFIG_DIR, 'checkpoints');
+  const checkpointDir = join(configDir, 'checkpoints');
   const scheduleStore = createScheduleStore({
-    file: join(CONFIG_DIR, 'schedules.json'),
+    file: join(configDir, 'schedules.json'),
     dispatch: async (spec) => hub.spawn({
       task: spec.task,
       tier: spec.tier ?? 'flash',
@@ -71,7 +71,7 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
       origin_depth: 1,
     }),
   });
-  const missionStore = createMissionStore({ file: join(CONFIG_DIR, 'missions.json') });
+  const missionStore = createMissionStore({ file: join(configDir, 'missions.json') });
   const gate = (req, res) => {
     const rejection = requestRejectionFor(ctx, req);
     if (rejection !== undefined) { sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' }); return true; }
@@ -240,7 +240,7 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
     scheduleStore.tick(Date.now()).catch((err) => {
       ctx.logger?.warn?.(`dsh-adapter: schedule tick failed: ${err?.message ?? err}`);
     });
-  }, 30_000);
+  }, tickMs);
   tickTimer.unref?.();
   disposers.push(() => clearInterval(tickTimer));
 
@@ -266,14 +266,16 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
     if (!action && req.method === 'DELETE') {
       return missionStore.removeMission(id) ? sendJson(res, 200, { ok: true, removed: true }) : sendJson(res, 404, { ok: false, error: 'no such mission' });
     }
-    if (req.method === 'POST' && action === 'tasks') {
-      const body = await readBody(req);
-      return sendJson(res, 200, { ok: true, task: missionStore.addTask(id, body) });
-    }
+    // Update one task: POST /missions/<id>/tasks/<taskId>. Checked before the
+    // add branch so the path with a task id never falls into addTask.
     if (req.method === 'POST' && action === 'tasks' && rest[2]) {
       const body = await readBody(req);
       const task = missionStore.updateTask(id, decodeURIComponent(rest[2]), body);
       return sendJson(res, 200, { ok: true, task });
+    }
+    if (req.method === 'POST' && action === 'tasks') {
+      const body = await readBody(req);
+      return sendJson(res, 200, { ok: true, task: missionStore.addTask(id, body) });
     }
     if (req.method === 'POST' && action === 'summary') {
       const s = missionStore.summary(id);
