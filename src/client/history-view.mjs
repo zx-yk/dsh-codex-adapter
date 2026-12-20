@@ -8,11 +8,19 @@ export function historyStatItems(stats, copy) {
     { key: 'total', label: copy.historyTotal, value: stats?.total ?? 0 },
     { key: 'done', label: copy.historyDone, value: stats?.done ?? 0 },
     { key: 'failed', label: copy.historyFailed, value: stats?.failed ?? 0 },
-    { key: 'avg', label: copy.historyAvg, value: `${stats?.avgSeconds ?? 0}s` },
+    { key: 'avg', label: copy.historyAvg, value: formatHistoryAvg(stats?.avgSeconds) },
   ];
 }
 
 const pad2 = (n) => String(n).padStart(2, '0');
+
+/** "12s" / "1m05s" / "2h05m" — never an unbounded seconds count. */
+export function formatHistoryAvg(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  if (s >= 3600) return `${Math.floor(s / 3600)}h${pad2(Math.floor((s % 3600) / 60))}m`;
+  if (s >= 60) return `${Math.floor(s / 60)}m${pad2(s % 60)}s`;
+  return `${s}s`;
+}
 
 /** Local calendar day key for `now`, matching historyDayKey. */
 export function historyTodayKey(now = new Date()) {

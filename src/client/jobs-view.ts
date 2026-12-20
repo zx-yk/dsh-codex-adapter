@@ -10,7 +10,15 @@ export const SHARD_STALE_HINT_MIN = 5;  // minutes: surface the stale hint in th
 export const SHARD_STALE_WARN_MIN = 10; // minutes: amber dot instead of blue while still running
 export const STALL_SECONDS = 120;       // display-only mirror of STALL_SECONDS in cli-workers.mjs
 
-export interface GhostEntry { job: any; lastSeenAt: number; misses: number; }
+export interface GhostEntry {
+  job: any;
+  lastSeenAt: number;
+  misses: number;
+  /** Cumulative ms this job spent disconnected (orphaned); excluded from its elapsed clock. */
+  pausedMs?: number;
+  /** Carrier for a settled job's pausedMs: kept only while the job is still in the feed, never rendered as a ghost row. */
+  settled?: boolean;
+}
 
 /** "3m4s ago"-style readable age for a timestamp (ISO string or epoch ms). */
 export function timeAgo(ts: any): string {
@@ -21,6 +29,74 @@ export function timeAgo(ts: any): string {
   if (s < 60) return `${s}s`;
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   return `${Math.floor(s / 3600)}h${Math.floor((s % 3600) / 60)}m`;
+}
+
+/**
+ * Epoch ms at which an orphaned job was last known alive. Its elapsed clock
+ * freezes here instead of running forever: an orphaned job is no longer
+ * reporting, so counting minutes past its last sighting is meaningless.
+ */
+export function orphanFreezeAt(job: any): number {
+  // An explicit freeze (set when the orphan was created) always wins.
+  const explicit = job?.orphan?.lastSeenAt;
+  const explicitAt = typeof explicit === 'number' && Number.isFinite(explicit)
+    ? explicit
+    : (typeof explicit === 'string' && explicit !== '' ? Date.parse(explicit) : NaN);
+  if (Number.isFinite(explicitAt)) return explicitAt;
+  // Otherwise freeze at the latest timestamp the job was known alive. For a
+  // writer-gone job the shard write time (originShardUpdatedAt) is the last
+  // thing the dead writer published; lastEventAt / startedAt are fallbacks.
+  const candidates = [
+    job?.originShardUpdatedAt,
+    job?.lastEventAt,
+    job?.lastSeenAt,
+    job?.startedAt,
+  ];
+  let best = NaN;
+  for (const c of candidates) {
+    let t = NaN;
+    if (typeof c === 'number' && Number.isFinite(c)) t = c;
+    else if (typeof c === 'string' && c !== '') {
+      const parsed = Date.parse(c);
+      if (Number.isFinite(parsed)) t = parsed;
+    }
+    if (Number.isFinite(t) && (!Number.isFinite(best) || t > best)) best = t;
+  }
+  return best;
+}
+
+/**
+ * Seconds a job was actually reachable: ended jobs stop at endedAt, orphaned
+ * jobs stop at their last-seen time, and time spent disconnected is removed
+ * via pausedMs so a reconnect resumes where the clock stopped.
+ */
+export function activeElapsedSeconds(job: any, now: number = Date.now()): number | null {
+  const start = Date.parse(job?.startedAt ?? '');
+  if (!Number.isFinite(start)) return null;
+  const paused = Number.isFinite(job?.pausedMs) ? Math.max(0, job.pausedMs) : 0;
+  const status = job?.status;
+  const active = status === 'running' || status === 'needs_input';
+  let end: number;
+  if (job?.endedAt) end = Date.parse(job.endedAt);
+  else if (status === 'orphaned') end = orphanFreezeAt(job);
+  else if (active) end = now;
+  else end = NaN; // terminal without endedAt: never keep counting forever
+  if (!Number.isFinite(end)) return null;
+  return Math.max(0, Math.round((end - start - paused) / 1000));
+}
+
+/** "7m42s" / "2h05m" / "45s"; hours for long runs so it never reads "41816m33s". */
+export function formatElapsed(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return '—';
+  const s = Math.max(0, Math.round(seconds));
+  if (s >= 3600) return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
+  if (s >= 60) return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`;
+  return `${s}s`;
+}
+
+/** One-call renderer for the progress cell. */
+export function elapsedOf(job: any, now: number = Date.now()): string {
+  return formatElapsed(activeElapsedSeconds(job, now));
 }
 
 /** Ellipsize a path by trimming the HEAD: the tail (repo name) is the part that matters. */
@@ -56,33 +132,68 @@ export function reconcileGhosts(live: any[], ghosts: Record<string, GhostEntry>,
   const terminal = new Set<string>();
   for (const j of live ?? []) {
     if (!j || !j.id) continue;
+    const prev = ghosts?.[j.id];
     // needs_input is active: its runtime may still be disposing, and losing
     // the row on a hub restart is exactly the WPC10 failure this registry
     // exists to prevent.
-    if (j.status === 'running' || j.status === 'needs_input') next[j.id] = { job: j, lastSeenAt: now, misses: 0 };
-    else terminal.add(j.id); // settled in the feed: the ghost (if any) is done
+    if (j.status === 'running' || j.status === 'needs_input') {
+      let pausedMs = Number.isFinite(prev?.pausedMs) ? prev.pausedMs : 0;
+      // Reconnected after being orphaned: the time it was unreachable must not
+      // count toward the elapsed clock, so bank the gap and resume from there.
+      if (prev && prev.job?.status === 'orphaned') {
+        const frozenAt = orphanFreezeAt(prev.job);
+        if (Number.isFinite(frozenAt) && now > frozenAt) pausedMs += now - frozenAt;
+      }
+      next[j.id] = { job: j, lastSeenAt: now, misses: 0, ...(pausedMs > 0 ? { pausedMs } : {}) };
+    } else {
+      // Settled in the feed. Bank the final disconnected gap (if it was
+      // orphaned) and keep a tiny carrier so the terminal row's elapsed clock
+      // still excludes the time it was unreachable; the carrier is dropped
+      // once the job leaves the feed.
+      let pausedMs = Number.isFinite(prev?.pausedMs) ? prev.pausedMs : 0;
+      if (prev && prev.job?.status === 'orphaned') {
+        const frozenAt = orphanFreezeAt(prev.job);
+        const ended = Date.parse(j.endedAt ?? '');
+        const resumeAt = Number.isFinite(ended) ? ended : now;
+        if (Number.isFinite(frozenAt) && resumeAt > frozenAt) pausedMs += resumeAt - frozenAt;
+      }
+      terminal.add(j.id);
+      if (pausedMs > 0) {
+        next[j.id] = {
+          job: { id: j.id, status: j.status, startedAt: j.startedAt ?? null, endedAt: j.endedAt ?? null },
+          lastSeenAt: now, misses: 0, pausedMs, settled: true,
+        };
+      }
+    }
   }
   for (const [id, g] of Object.entries(ghosts ?? {})) {
     if (!g || !g.job) continue;
+    if (g.settled) continue; // carrier for a settled job; dropped once it leaves the feed
     if (next[id] || terminal.has(id)) continue; // still alive, or finished normally
     const lastSeenAt = Number.isFinite(g.lastSeenAt) ? g.lastSeenAt : now;
     const misses = (Number.isFinite(g.misses) ? g.misses : 0) + 1;
+    const writerGone = g.job.originWriterAlive === false;
+    // A writer-gone job freezes at the dead writer's last shard write, not at
+    // the poll where it finally disappeared from the feed (which can be much
+    // later, e.g. after the stale shard is dropped).
+    const frozenAt = writerGone ? orphanFreezeAt(g.job) : NaN;
+    const orphanLastSeen = Number.isFinite(frozenAt) ? Math.min(lastSeenAt, frozenAt) : lastSeenAt;
     const job = misses >= ORPHAN_MISSES
       ? {
           ...g.job,
           status: 'orphaned',
           orphan: {
-            kind: g.job.originWriterAlive === false ? 'writer-gone' : 'vanished',
+            kind: writerGone ? 'writer-gone' : 'vanished',
             origin: g.job.origin ?? null,
-            lastSeenAt,
+            lastSeenAt: orphanLastSeen,
           },
         }
       : g.job; // first miss: keep showing it as running (torn shard-read protection)
-    next[id] = { job, lastSeenAt, misses };
+    next[id] = { job, lastSeenAt, misses, ...(Number.isFinite(g.pausedMs) && g.pausedMs > 0 ? { pausedMs: g.pausedMs } : {}) };
   }
   const ids = Object.keys(next).sort((a, b) => next[b].lastSeenAt - next[a].lastSeenAt);
   const liveIds = new Set((live ?? []).filter((j) => j?.id && (j.status === 'running' || j.status === 'needs_input')).map((j) => j.id));
-  const ghostIds = ids.filter((id) => !liveIds.has(id));
+  const ghostIds = ids.filter((id) => !liveIds.has(id) && !next[id]?.settled);
   for (const id of ghostIds.slice(GHOST_CAP)) delete next[id];
   return next;
 }
@@ -94,16 +205,25 @@ export function reconcileGhosts(live: any[], ghosts: Record<string, GhostEntry>,
  * finished, newest startedAt first within each group).
  */
 export function displayJobs(live: any[], ghosts: Record<string, GhostEntry>): any[] {
-  const rows: any[] = [...(live ?? [])];
+  const rows: any[] = [];
+  for (const j of live ?? []) {
+    const g = j?.id ? ghosts?.[j.id] : undefined;
+    const pausedMs = Number.isFinite(g?.pausedMs) ? g.pausedMs : 0;
+    rows.push(pausedMs > 0 ? { ...j, pausedMs } : j);
+  }
   const seen = new Set(rows.map((j) => j?.id));
   for (const [id, g] of Object.entries(ghosts ?? {})) {
-    if (seen.has(id) || !g?.job) continue;
-    rows.push(g.job);
+    if (seen.has(id) || !g?.job || g.settled) continue;
+    const pausedMs = Number.isFinite(g.pausedMs) ? g.pausedMs : 0;
+    rows.push(pausedMs > 0 ? { ...g.job, pausedMs } : g.job);
   }
   return rows
     .map((j) => {
       if ((j?.status === 'running' || j?.status === 'needs_input') && j.originWriterAlive === false) {
-        return { ...j, status: 'orphaned', orphan: { kind: 'writer-gone', origin: j.origin ?? null } };
+        // Freeze the elapsed clock at the last shard write / event instead of
+        // counting forever: the writer process is gone.
+        const frozen = orphanFreezeAt(j);
+        return { ...j, status: 'orphaned', orphan: { kind: 'writer-gone', origin: j.origin ?? null, lastSeenAt: Number.isFinite(frozen) ? frozen : null } };
       }
       return j;
     })
@@ -303,7 +423,7 @@ export function workspaceLocks(rows: any[]): Array<{ cwd: string; holder: any }>
       seen.add(key);
       locks.push({
         cwd: String(j.cwd),
-        holder: { jobId: j.id, backend: j.backend ?? j.mode, mode: j.mode, startedAt: j.startedAt, cwd: String(j.cwd) },
+        holder: { jobId: j.id, backend: j.backend ?? j.mode, mode: j.mode, startedAt: j.startedAt, cwd: String(j.cwd), ...(Number.isFinite(j.pausedMs) && j.pausedMs > 0 ? { pausedMs: j.pausedMs } : {}) },
       });
     }
   }
@@ -311,12 +431,13 @@ export function workspaceLocks(rows: any[]): Array<{ cwd: string; holder: any }>
 }
 
 /** "7m42s"-style running age since startedAt (epoch ms or ISO), computed against `now`. */
-export function lockAge(startedAt: any, now?: number): string {
+export function lockAge(startedAt: any, now?: number, pausedMs = 0): string {
   if (startedAt === undefined || startedAt === null || startedAt === '') return '';
   const at = +new Date(startedAt);
   if (!Number.isFinite(at)) return '';
-  const s = Math.max(0, Math.round(((now ?? Date.now()) - at) / 1000));
-  return s >= 60 ? `${Math.floor(s / 60)}m${s % 60}s` : `${s}s`;
+  const paused = Number.isFinite(pausedMs) ? Math.max(0, pausedMs) : 0;
+  const s = Math.max(0, Math.round(((now ?? Date.now()) - at - paused) / 1000));
+  return formatElapsed(s);
 }
 
 /**
@@ -336,7 +457,7 @@ export function lockBadgeOf(
   if (!lock) return null;
   const { holder } = lock;
   return {
-    text: `🔒 ${holder?.backend ?? '?'} · ${lockAge(holder?.startedAt, now)}`,
+    text: `🔒 ${holder?.backend ?? '?'} · ${lockAge(holder?.startedAt, now, holder?.pausedMs ?? 0)}`,
     title: copy?.lockBadgeTip?.(holder) ?? '',
   };
 }

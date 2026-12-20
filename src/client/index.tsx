@@ -7,7 +7,7 @@ import { createPortal } from 'react-dom';
 import { persistConfigPatch } from './config-save.mjs';
 import { historyStatItems, groupHistoryByDay, defaultHistoryDay, historyTodayKey } from './history-view.mjs';
 
-import { reconcileGhosts, displayJobs, groupJobs, workspaceKey, basenameOf, abbrevPath, workspaceLocks, lockBadgeOf, statusInfoOf, ghostPidOf, procBadgeOf, dueProcProbes, budgetSummary, jobMetaChips, messageLedgerSummary } from './jobs-view';
+import { reconcileGhosts, displayJobs, groupJobs, workspaceKey, basenameOf, abbrevPath, workspaceLocks, lockBadgeOf, statusInfoOf, ghostPidOf, procBadgeOf, dueProcProbes, budgetSummary, jobMetaChips, messageLedgerSummary, elapsedOf, formatElapsed } from './jobs-view';
 
 // Build-time snapshot of the worker-profile registry — the same descriptors
 // dsh_worker_config returns as worker_profiles (name / backend / label /
@@ -165,6 +165,7 @@ const COPY = {
     orphanWriterGone: (origin: string) => `所属实例已消失：写入该状态的进程（${origin}）已不存在，任务随它一起终止（最后状态 running）`,
     orphanVanished: (ago: string) => `任务从状态源消失（最后状态 running，${ago} 前最后一次见到）。很可能随所属实例退出而死亡；如果它其实在两次刷新间正常结束了，可点 × 清除`,
     orphanDismiss: '清除这条失联记录',
+    elapsedFrozenTip: '失联计时已冻结，重连后继续计时',
     procAliveBadge: '进程仍在',
     procKill: '杀死',
     procKilling: '终止中…',
@@ -277,6 +278,7 @@ const COPY = {
     orphanWriterGone: (origin: string) => `Owning instance gone: the process that wrote this status (${origin}) no longer exists — the job died with it (last status: running)`,
     orphanVanished: (ago: string) => `Vanished from the status feed while running (last seen ${ago} ago). Likely died with its owning instance; if it actually finished between refreshes, dismiss it with ×`,
     orphanDismiss: 'Dismiss this orphaned record',
+    elapsedFrozenTip: 'Elapsed time is frozen while disconnected and resumes on reconnect',
     procAliveBadge: 'process still alive',
     procKill: 'Kill',
     procKilling: 'killing…',
@@ -450,13 +452,6 @@ function sourceLabel(source?: string) {
   return source;
 }
 
-function elapsed(startedAt: string, endedAt?: string | null) {
-  const start = +new Date(startedAt);
-  const end = endedAt ? +new Date(endedAt) : Date.now();
-  if (!Number.isFinite(start) || !Number.isFinite(end)) return '—';
-  const s = Math.max(0, Math.round((end - start) / 1000));
-  return s >= 60 ? `${Math.floor(s / 60)}m${s % 60}s` : `${s}s`;
-}
 function ktok(n: number) { return n >= 1000 ? `${Math.round(n / 100) / 10}k` : `${n}`; }
 
 class PanelBoundary extends Component<{ children: any }, { error: any }> {
@@ -1136,7 +1131,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
             <span style={{ fontSize: 11, color: info.color, whiteSpace: 'nowrap' }}>{info.label}</span>
             {job.status === 'running' && (job.staleSeconds ?? 0) >= 120 && (
               <span title={copy.quietTip(job.currentTool ?? '')} style={{ fontSize: 10.5, color: '#f0883e', whiteSpace: 'nowrap' }}>
-                {copy.quiet(job.staleSeconds >= 60 ? `${Math.round(job.staleSeconds / 60)}m` : `${job.staleSeconds}s`)}
+                {copy.quiet(formatElapsed(job.staleSeconds))}
               </span>
             )}
             {ghostRow && (
@@ -1147,7 +1142,15 @@ function WorkersPanel({ ctx }: { ctx: any }) {
             )}
           </div>
         </td>
-        <td style={{ ...S.tight, ...S.mono }} title={copy.progressTip(elapsed(job.startedAt, job.endedAt), job.turn, job.step, job.toolCalls ?? '-')}>{elapsed(job.startedAt, job.endedAt)} {job.turn}.{job.step} {job.toolCalls ?? '-'}t</td>
+        {(() => {
+          const t = elapsedOf(job);
+          return (
+            <td style={{ ...S.tight, ...S.mono }} title={copy.progressTip(t, job.turn, job.step, job.toolCalls ?? '-')}>
+              {t} {job.turn}.{job.step} {job.toolCalls ?? '-'}t
+              {job.status === 'orphaned' && <span title={copy.elapsedFrozenTip} style={{ opacity: 0.6, fontSize: 10.5 }}> ⏸</span>}
+            </td>
+          );
+        })()}
         <td style={{ ...S.tight, ...S.mono }}>{job.tokens ? `${ktok(job.tokens.input)}/${ktok(job.tokens.output)}` : '-'}</td>
         <td
           title={job.task || undefined}
@@ -1255,11 +1258,12 @@ function WorkersPanel({ ctx }: { ctx: any }) {
     if (status === 'cancelled') return { label: copy.statusCancelled, color: '#d29922' };
     return { label: status || '—', color: 'inherit' };
   };
+  // The day group header already shows the date; the row only needs the time.
   const historyTime = (iso: string | null | undefined) => {
     const d = new Date(iso ?? '');
     if (Number.isNaN(d.getTime())) return '—';
     const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   };
 
   return (
@@ -1619,9 +1623,9 @@ function WorkersPanel({ ctx }: { ctx: any }) {
                     </button>
                     {open && (
                       <div style={{ overflowX: 'auto', padding: '0 10px' }}>
-                        <table style={{ borderCollapse: 'collapse', width: '100%', minWidth: 536, tableLayout: 'fixed', fontSize: 12 }}>
+                        <table style={{ borderCollapse: 'collapse', width: '100%', minWidth: 482, tableLayout: 'fixed', fontSize: 12 }}>
                           <colgroup>
-                            <col style={{ width: 110 }} />
+                            <col style={{ width: 50 }} />
                             <col style={{ width: 74 }} />
                             <col style={{ width: 44 }} />
                             <col />
@@ -1639,7 +1643,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
                             {group.items.map((r: any) => {
                               const start = Date.parse(r.startedAt ?? '');
                               const end = Date.parse(r.endedAt ?? '');
-                              const secs = Number.isFinite(start) && Number.isFinite(end) && end >= start ? ((end - start) / 1000).toFixed(1) + 's' : '—';
+                              const secs = Number.isFinite(start) && Number.isFinite(end) && end >= start ? formatElapsed((end - start) / 1000) : '—';
                               const status = historyStatusMeta(typeof r.status === 'string' ? r.status : '');
                               const modelText = typeof r.model === 'string' ? r.model : '—';
                               const effortText = typeof r.effort === 'string' ? r.effort : '';
@@ -1651,7 +1655,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
                                   onMouseEnter={(e: any) => { e.currentTarget.style.background = 'rgba(128,128,128,0.05)'; }}
                                   onMouseLeave={(e: any) => { e.currentTarget.style.background = 'transparent'; }}>
                                   <td style={{ padding: '6px 6px', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums', opacity: 0.8 }}
-                                    title={r.endedAt ? new Date(r.endedAt).toLocaleString() : undefined}>{historyTime(r.endedAt)}</td>
+                                    title={r.endedAt || r.startedAt ? new Date(r.endedAt ?? r.startedAt).toLocaleString() : undefined}>{historyTime(r.endedAt ?? r.startedAt)}</td>
                                   <td style={{ padding: '6px 6px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: status.color }}>
                                       <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', background: 'currentColor', flexShrink: 0 }} />

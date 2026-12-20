@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { historyStatItems, groupHistoryByDay, defaultHistoryDay, historyDayKey } from '../src/client/history-view.mjs';
+import { historyStatItems, groupHistoryByDay, defaultHistoryDay, historyDayKey, formatHistoryAvg } from '../src/client/history-view.mjs';
 
 const copy = {
   historyTotal: 'Total',
@@ -51,4 +51,11 @@ test('the default expanded day is today when present, else the newest day', () =
   const older = groupHistoryByDay([{ id: 'b', endedAt: '2026-12-18T09:00:00' }]);
   assert.equal(defaultHistoryDay(older, now), '2026-12-18');
   assert.equal(defaultHistoryDay([], now), null);
+});
+
+test('history average duration formats hours and minutes instead of raw seconds', () => {
+  assert.equal(formatHistoryAvg(12), '12s');
+  assert.equal(formatHistoryAvg(65), '1m05s');
+  assert.equal(formatHistoryAvg(3900), '1h05m');
+  assert.equal(formatHistoryAvg(undefined), '0s');
 });

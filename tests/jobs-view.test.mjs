@@ -83,3 +83,79 @@ test('a needs_input job holds the workspace lock only while disposing', loadOpts
   assert.equal(workspaceLocks([{ ...base, disposing: false }]).length, 0);
   assert.equal(workspaceLocks([{ id: 'f', cwd: '/repo', status: 'failed', disposing: true }]).length, 1);
 });
+
+test('elapsed clock freezes while orphaned and resumes after reconnect', loadOpts, async () => {
+  const { reconcileGhosts, displayJobs, activeElapsedSeconds, elapsedOf, formatElapsed, orphanFreezeAt } = await view();
+  const t0 = 1_700_000_000_000;
+  const iso = (ms) => new Date(ms).toISOString();
+  const startedAt = iso(t0);
+  const running = { id: 'j1', status: 'running', startedAt };
+  let ghosts = reconcileGhosts([running], {}, t0 + 10_000);
+  assert.equal(activeElapsedSeconds({ ...running, pausedMs: ghosts.j1.pausedMs }, t0 + 10_000), 10);
+
+  // Two misses -> orphaned; clock freezes at last-seen time (t0+10s).
+  ghosts = reconcileGhosts([], ghosts, t0 + 13_000);
+  ghosts = reconcileGhosts([], ghosts, t0 + 16_000);
+  assert.equal(ghosts.j1.job.status, 'orphaned');
+  const orphanRow = displayJobs([], ghosts)[0];
+  assert.equal(activeElapsedSeconds(orphanRow, t0 + 70_000), 10);
+  assert.equal(elapsedOf(orphanRow, t0 + 70_000), '10s');
+
+  // Reconnect at t0+70s: the 60s gap is banked as pausedMs, clock resumes at 10s.
+  ghosts = reconcileGhosts([running], ghosts, t0 + 70_000);
+  assert.equal(ghosts.j1.pausedMs, 60_000);
+  const resumedRow = displayJobs([running], ghosts)[0];
+  assert.equal(activeElapsedSeconds(resumedRow, t0 + 70_000), 10);
+  assert.equal(activeElapsedSeconds(resumedRow, t0 + 80_000), 20);
+
+  // Repeated polls must not double-bank the gap.
+  ghosts = reconcileGhosts([running], ghosts, t0 + 73_000);
+  assert.equal(ghosts.j1.pausedMs, 60_000);
+
+  // Terminal transition after reconnect keeps pausedMs: total excludes the gap.
+  const done = { id: 'j1', status: 'done', startedAt, endedAt: iso(t0 + 76_000) };
+  ghosts = reconcileGhosts([done], ghosts, t0 + 76_000);
+  const doneRow = displayJobs([done], ghosts)[0];
+  assert.equal(doneRow.pausedMs, 60_000);
+  assert.equal(activeElapsedSeconds(doneRow, t0 + 90_000), 16);
+  assert.equal(elapsedOf(doneRow, t0 + 90_000), '16s');
+
+  // Writer-gone freeze: last shard write, not the later poll.
+  const wg = { id: 'j2', status: 'running', startedAt, originWriterAlive: false, originShardUpdatedAt: iso(t0 + 10_000) };
+  let g2 = reconcileGhosts([wg], {}, t0 + 10_000);
+  const liveRow = displayJobs([wg], g2)[0];
+  assert.equal(liveRow.status, 'orphaned');
+  assert.equal(activeElapsedSeconds(liveRow, t0 + 1_810_000), 10);
+  // After the stale shard is dropped (30 min later) the freeze time must not jump.
+  g2 = reconcileGhosts([], g2, t0 + 1_813_000);
+  g2 = reconcileGhosts([], g2, t0 + 1_816_000);
+  const ghostRow = displayJobs([], g2)[0];
+  assert.equal(ghostRow.orphan.kind, 'writer-gone');
+  assert.equal(orphanFreezeAt(ghostRow), t0 + 10_000);
+  assert.equal(activeElapsedSeconds(ghostRow, t0 + 1_900_000), 10);
+});
+
+test('formatElapsed never renders unbounded minutes', loadOpts, async () => {
+  const { formatElapsed } = await view();
+  assert.equal(formatElapsed(0), '0s');
+  assert.equal(formatElapsed(59), '59s');
+  assert.equal(formatElapsed(60), '1m00s');
+  assert.equal(formatElapsed(3600), '1h00m');
+  assert.equal(formatElapsed(9999), '2h46m');
+  assert.equal(formatElapsed(null), '—');
+  assert.equal(formatElapsed(NaN), '—');
+});
+
+test('terminal rows without endedAt show a dash instead of counting forever', loadOpts, async () => {
+  const { activeElapsedSeconds, elapsedOf } = await view();
+  const job = { id: 't', status: 'failed', startedAt: new Date(1_700_000_000_000).toISOString() };
+  assert.equal(activeElapsedSeconds(job, 1_700_000_100_000), null);
+  assert.equal(elapsedOf(job, 1_700_000_100_000), '—');
+});
+
+test('lockAge subtracts paused time', loadOpts, async () => {
+  const { lockAge } = await view();
+  const now = 1_700_000_100_000;
+  assert.equal(lockAge(new Date(now - 70_000).toISOString(), now), '1m10s');
+  assert.equal(lockAge(new Date(now - 70_000).toISOString(), now, 60_000), '10s');
+});
