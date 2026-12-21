@@ -146,6 +146,10 @@ const COPY = {
     addModelTip: '添加模型到列表', removeModelTip: '从列表移除当前模型', modelPlaceholder: '模型 id，回车确认',
     capVision: '视觉', capImagegen: '生图',
     groupDispatch: '派发', groupRuntime: '运行', groupMultimodal: '多模态',
+    cardProject: { t: '新任务放在哪个项目？', d: '只影响新建的 Hub 会话。每个任务仍在指定的工作目录中执行，已有会话保留在原项目中。' },
+    projectSingle: '所有任务放在同一个项目（默认）', projectPerCwd: '每个工作目录单独建项目',
+    projectName: '新建项目时使用的名称', projectPath: '项目目录（可选）',
+    projectPathHint: '留空使用专用目录，也可以填写本机绝对路径。如果该目录已有项目，将沿用原项目名称。',
     cardDispatch: { t: '派发策略', d: 'orchestrator 未指定时的档位与推理强度，以及档位约束、失败升档与两档各自挂载的 Agent 预设。' },
     cardRuntime: { t: '执行与连接', d: 'worker 会话跑在本实例内还是独立进程，单个任务的超时上限，以及 CC / Codex 探测本实例的地址。' },
     cardMM: { t: '视觉与生图', d: '给纯文本的 DSH 模型借来眼睛和画笔：describe_image、会话贴图转写与 generate_image 都用这里的设置。' },
@@ -259,6 +263,10 @@ const COPY = {
     addModelTip: 'Add a model to the list', removeModelTip: 'Remove the current model from the list', modelPlaceholder: 'model id, Enter to confirm',
     capVision: 'vision', capImagegen: 'image-gen',
     groupDispatch: 'Dispatch', groupRuntime: 'Runtime', groupMultimodal: 'Multimodal',
+    cardProject: { t: 'Which project should new tasks use?', d: 'Applies only to new Hub sessions. Each task still runs in its assigned working directory. Existing sessions stay in their original projects.' },
+    projectSingle: 'One project for all tasks (default)', projectPerCwd: 'One project per working directory',
+    projectName: 'Name for a new project', projectPath: 'Project directory (optional)',
+    projectPathHint: 'Leave blank to use a dedicated directory or enter an absolute path on this computer. An existing project at that path keeps its name.',
     cardDispatch: { t: 'Dispatch policy', d: 'Tier and effort used when the orchestrator names none, plus tier clamping, failure escalation and the Agent preset mounted per tier.' },
     cardRuntime: { t: 'Execution & connection', d: 'Whether worker sessions run inside this instance or a separate process, the per-job timeout, and the address CC / Codex probes.' },
     cardMM: { t: 'Vision & image generation', d: "Lends the harness's text-only models eyes and a brush: describe_image, pasted-image transcription and generate_image all use these settings." },
@@ -499,6 +507,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   const [config, setConfig] = useState<any>(null);
   const [timeoutDraft, setTimeoutDraft] = useState<string | null>(null);
   const [hubDraft, setHubDraft] = useState<string | null>(null);
+  const [projectDraft, setProjectDraft] = useState<{ key: string; value: string } | null>(null);
   const [loadError, setLoadError] = useState('');
   const [dynModels, setDynModels] = useState<Record<string, Array<{ value: string; label?: string }>>>({});
   const [presetRoster, setPresetRoster] = useState<{ defaultId?: string; presets: Array<{ id: string; name?: string; trust?: string }> }>({ presets: [] });
@@ -1366,6 +1375,40 @@ function WorkersPanel({ ctx }: { ctx: any }) {
       )}
       {config && (<>
         <div style={S.group}>{copy.groupDispatch}</div>
+        {block(copy.cardProject, (<>
+          <div role="radiogroup" aria-label={copy.cardProject.t} style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 20px' }}>
+            {(['single', 'per-cwd'] as const).map((mode) => (
+              <label key={mode} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
+                <input type="radio" name="dsh-adapter-project-mode" checked={(config.project_mode ?? 'single') === mode}
+                  onChange={() => field('project_mode', mode)} />
+                {mode === 'single' ? copy.projectSingle : copy.projectPerCwd}
+              </label>
+            ))}
+          </div>
+          {config.project_mode !== 'per-cwd' && (<>
+            <div style={S.blockGrid}>
+              {(['project_name', 'project_path'] as const).map((key) => {
+                const fallback = key === 'project_name' ? 'Codex Tasks' : '';
+                const saved = config[key] ?? fallback;
+                return (
+                  <label key={key} style={{ ...S.field, minWidth: 0 }}>
+                    <span style={S.fieldLabel}>{key === 'project_name' ? copy.projectName : copy.projectPath}</span>
+                    <input style={{ ...S.input, minWidth: 0 }} value={projectDraft?.key === key ? projectDraft.value : saved}
+                      placeholder={fallback} spellCheck={false}
+                      onChange={(e) => setProjectDraft({ key, value: e.target.value })}
+                      onBlur={(e) => {
+                        const value = e.currentTarget.value.trim() || fallback;
+                        setProjectDraft(null);
+                        if (value !== saved) field(key, value);
+                      }}
+                      onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }} />
+                  </label>
+                );
+              })}
+            </div>
+            <div style={S.settingDesc}>{copy.projectPathHint}</div>
+          </>)}
+        </>), false)}
         {block(copy.cardDispatch, (<>
           <label style={S.field}><span style={S.fieldLabel}>{copy.tier}</span>
             <CustomSelect value={config.default_tier} onChange={(v) => field('default_tier', v)}

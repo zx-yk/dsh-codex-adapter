@@ -86,6 +86,22 @@ writer in the workspace.
 - `isolation: "worktree"` (hub and standalone) creates a fresh git worktree + branch for the dispatch and runs the worker there instead of in the shared checkout. The result carries `worktree: { path, branch, base_commit, repository_root }`. The worktree is left in place: merge the branch or remove it with `dsh_worker_worktree` (`action: "remove"`). Requires a git checkout with at least one commit. External CLI workers (`worker=...`) refuse `isolation: "worktree"`; a failed start removes the worktree it created, and an escalation retry reuses the same worktree instead of creating a second branch.
 - `dsh_worker_worktree` lists the worktrees of a repository (`action: "list"`) or removes one (`action: "remove"`).
 
+## Sidebar projects
+
+New Hub sessions default to **One project for all tasks** (`project_mode: "single"`).
+The host uses the original session directory for membership in **Codex Tasks**.
+Before starting a worker, the adapter uses the DSH working-directory service
+to select the actual task directory. Locks, worktrees and job status still use
+that directory. A failed switch stops the task. Warm and cold continuations
+keep the initial grouping choice and reselect the task directory.
+
+In **Global configuration → Dispatch**, choose **One project per working directory**
+(`project_mode: "per-cwd"`) for the previous behavior or for hosts without
+`workingDirectory.set`. In single-project mode, `project_path` accepts an
+absolute directory and defaults to `~/.config/dsh-adapter/projects/codex-tasks`
+when blank. The adapter creates missing directories. `project_name` applies
+only when creating a project. Existing projects and sessions are left in place.
+
 ## Workspace change summaries
 
 `dsh_worker_diff` reads the host `workspaceChanges` service: each job view

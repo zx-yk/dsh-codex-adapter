@@ -3,7 +3,7 @@
 // entry or the DSH settings page. All edits are backed up and idempotent.
 
 import { readFileSync, writeFileSync as fsWriteFileSync, mkdirSync, copyFileSync, existsSync, readdirSync, rmSync, rmdirSync, statSync, renameSync } from 'node:fs';
-import { dirname, join, resolve, relative, delimiter } from 'node:path';
+import { dirname, join, resolve, relative, delimiter, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -195,6 +195,10 @@ export const GLOBAL_CONFIG_DEFAULTS = {
   // hub-only by default: the packaged plugin ships no SDK/runtime, so a
   // silent standalone fallback can only fail. Users who want it opt in.
   mode: 'hub',
+  // New Hub sessions share a sidebar project. Each task keeps its own cwd.
+  project_mode: 'single',
+  project_name: 'Codex Tasks',
+  project_path: '',
   default_timeout_seconds: 1800,
   // Hub jobs are failed when the session emits no event for this long; a
   // tool path that awaits forever must not hold a workspace indefinitely.
@@ -250,6 +254,20 @@ export const GLOBAL_CONFIG_DEFAULTS = {
   preset_pro: 'default',
 };
 
+export function projectSetting(key, value) {
+  if (key === 'project_mode') {
+    if (value === 'single' || value === 'per-cwd') return value;
+    throw Object.assign(new Error('project_mode must be single or per-cwd'), { status: 400 });
+  }
+  if (typeof value !== 'string') throw Object.assign(new Error(`${key} must be a string`), { status: 400 });
+  const text = value.trim();
+  if (key === 'project_name') return text || GLOBAL_CONFIG_DEFAULTS.project_name;
+  if (text && (!isAbsolute(text) || (process.platform === 'win32' && !/^(?:[a-z]:|[\\/]{2})/i.test(text)))) {
+    throw Object.assign(new Error('project_path must be an absolute directory path'), { status: 400 });
+  }
+  return text;
+}
+
 export function readGlobalConfig() {
   let parsed;
   try { parsed = JSON.parse(readFileSync(GLOBAL_CONFIG_FILE, 'utf8')); }
@@ -290,6 +308,10 @@ export function applyGlobalConfigPatch(current, patch) {
   };
   for (const [k, v] of Object.entries(patch ?? {})) {
     if (v === undefined || !Object.hasOwn(GLOBAL_CONFIG_DEFAULTS, k)) continue;
+    if (k === 'project_mode' || k === 'project_name' || k === 'project_path') {
+      next[k] = projectSetting(k, v);
+      continue;
+    }
     if (shapes[k] === 'array' && !Array.isArray(v)) {
       const error = new Error(`${k} must be an array`); error.status = 400; throw error;
     }

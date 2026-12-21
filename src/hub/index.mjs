@@ -4,10 +4,11 @@
 // and serves the one-click installer endpoints for the settings page.
 
 import { randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { isAbsoluteCwd, canonicalCwd } from '../paths.mjs';
-import { cwdOverlaps } from '../cwd-lock.mjs';
+import { cwdOverlaps, normalizeCwd } from '../cwd-lock.mjs';
 import { createShardWriter, readMergedStatus } from '../status-shard.mjs';
 import { procAlive, killWorkerProcess, parsePid, ProcKillRefused } from '../proc-kill.mjs';
 import { installWorkerQuestionHandoff } from '../worker-question.mjs';
@@ -128,9 +129,22 @@ const ROUTE_BASE = '/_dsh/dsh-adapter';
 // caller may override per dispatch, and the hub's own config is the fallback
 // when it does not (the same shape the preset lookup below uses).
 import { describeBindings, resolveTierBinding, TIERS } from '../tier-binding.mjs';
-import { readGlobalConfig, writeGlobalConfig } from '../install/install.mjs';
+import { GLOBAL_CONFIG_DEFAULTS, projectSetting, readGlobalConfig, writeGlobalConfig } from '../install/install.mjs';
 import { readCapsCache, writeCapsCache, capsFor, resolveProviderEndpoint, fetchUpstreamCaps } from '../model-caps.mjs';
 const CONFIG_DIR = join(homedir(), '.config', 'dsh-adapter');
+
+// DSH groups sessions by their immutable header cwd. The host's working
+// directory service moves the tool root, write boundary and file discovery
+// together without changing that header. Never run a task in the grouping dir
+// when the requested checkout is missing (including after an idle release).
+async function setTaskDirectory(agentCtx, agent, cwd) {
+  const service = agentCtx.get('workingDirectory');
+  if (!service?.set) throw new Error('Single-project mode requires DSH workingDirectory.set. Update DSH or select per-cwd.');
+  const actual = await service.set(agent, cwd);
+  if (normalizeCwd(actual) !== normalizeCwd(cwd)) {
+    throw new Error(`DSH selected working directory ${actual} instead of ${cwd}`);
+  }
+}
 
 // A hub process can run for weeks. Keep completed jobs long enough for the
 // UI/result calls to read them, then drop them: each job retains its event
@@ -599,15 +613,27 @@ export class WorkerRegistry {
     const onEvent = (session, event) => this.trackEvent(sessionId, event);
 
     const run = async () => {
+      const registry = this.ctx.get('workspaceRegistry');
+      const mode = projectSetting('project_mode', cfg.project_mode ?? GLOBAL_CONFIG_DEFAULTS.project_mode);
+      job.singleProject = !!registry && mode === 'single';
+      let projectPath = cwdPath;
+      let projectName;
+      if (job.singleProject) {
+        projectPath = projectSetting('project_path', cfg.project_path ?? '') || join(CONFIG_DIR, 'projects', 'codex-tasks');
+        projectName = projectSetting('project_name', cfg.project_name ?? '');
+        await mkdir(projectPath, { recursive: true });
+        if (job.status !== 'running') return;
+      }
       const handle = await this.ctx.agents.create({
         sessionId,
-        meta: { cwd: cwdPath, ...(presetId === undefined ? {} : { agentPreset: presetId }) },
+        meta: { cwd: projectPath, ...(presetId === undefined ? {} : { agentPreset: presetId }) },
         agentOptions: {
           provider: selection.provider,
           model: selection.model,
           ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
         },
         setup: async (agentCtx, agent) => {
+          if (job.singleProject) await setTaskDirectory(agentCtx, agent, cwdPath);
           installModelSelection(agentCtx, { current: selection, assembled: undefined });
           if (presets !== undefined) await presets.mount(agentCtx, presetId);
           if (role === 'reviewer') this.applyReviewerPolicy(agentCtx, agent);
@@ -639,16 +665,12 @@ export class WorkerRegistry {
       } catch { /* older hosts: leave the default policy */ }
       if (job.status === 'needs_input') { await handle.dispose(); job.handle = null; return; }
       try {
-        // Group the worker session under the workspace of its cwd; create the
-        // workspace when none exists yet (resolveByPath is exact-match, so a
-        // job cwd never inherits a parent directory's workspace).
-        const registry = this.ctx.get('workspaceRegistry');
-        if (registry !== undefined) {
-          const ws = (await registry.resolveByPath(cwdPath)) ?? (await registry.create(cwdPath));
+        if (registry) {
+          const ws = (await registry.resolveByPath(projectPath)) ?? (await registry.create(projectPath, projectName));
           await ws.attachSession(sessionId);
         }
       } catch (err) {
-        this.ctx.logger?.warn?.(`dsh-adapter: workspace attach failed for ${cwdPath}: ${err?.message ?? err}`);
+        this.ctx.logger?.warn?.(`dsh-adapter: workspace attach failed for ${projectPath}: ${err?.message ?? err}`);
       }
       await handle.agent.whenIdle();
       if (job.status !== 'running') return;
@@ -982,6 +1004,7 @@ export class WorkerRegistry {
       deadlineAt: new Date(Date.now() + timeout * 1000).toISOString(),
       result: null, error: null, stopReason: null, handle: null, waiters: [], lastText: '',
       events: [], eventSeq: 0, disposing: false, continued_from: previous.id,
+      singleProject: previous.singleProject,
       messages: { delivered: 0, pending: 0, refused: 0 }, messageLog: [], texts: [],
       ...(previous.role === undefined ? {} : { role: previous.role }),
       ...(previous.worktree === undefined ? {} : { worktree: previous.worktree }),
@@ -1017,6 +1040,15 @@ export class WorkerRegistry {
             });
           },
         });
+      }
+      // message() can queue another turn as soon as the handle is published.
+      // Restore the checkout first, even when reusing a warm agent.
+      if (job.singleProject && job.status === 'running') {
+        try { await setTaskDirectory(handle.agent.ctx, handle.agent, job.cwd); }
+        catch (err) {
+          try { await handle.dispose(); } catch {}
+          throw err;
+        }
       }
       job.handle = handle;
       try {

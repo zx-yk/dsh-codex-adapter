@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
 import { clipTask, WorkerRegistry } from '../src/hub/index.mjs';
 import { jobView, pruneSettledJobs } from '../src/jobs.mjs';
 import { applyGlobalConfigPatch, GLOBAL_CONFIG_DEFAULTS } from '../src/install/install.mjs';
@@ -22,6 +23,22 @@ test('clipTask tolerates a missing task and still marks truncation', () => {
   assert.equal(clipTask('short'), 'short');
   const long = 'x'.repeat(400);
   assert.equal(clipTask(long, 300), 'x'.repeat(300) + '…');
+});
+
+test('new and unconfigured profiles default to one project, with an optional absolute directory', () => {
+  const defaults = GLOBAL_CONFIG_DEFAULTS;
+  assert.equal(defaults.project_mode, 'single');
+  assert.equal(defaults.project_name, 'Codex Tasks');
+  assert.equal(defaults.project_path, '');
+  const path = resolve('tasks');
+  const next = applyGlobalConfigPatch(defaults, { project_mode: 'per-cwd', project_name: '  Team  ', project_path: path });
+  assert.equal(next.project_mode, 'per-cwd');
+  assert.equal(next.project_name, 'Team');
+  assert.equal(next.project_path, path);
+  assert.deepEqual(applyGlobalConfigPatch(next, { project_mode: 'single', project_name: ' ', project_path: '' }), defaults);
+  for (const patch of [{ project_mode: 'other' }, { project_name: 1 }, { project_path: '../tasks' }, { project_path: null }]) {
+    assert.throws(() => applyGlobalConfigPatch(defaults, patch), { status: 400 });
+  }
 });
 
 test('config patches cannot reach Object.prototype names', () => {
