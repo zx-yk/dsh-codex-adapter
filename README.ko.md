@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 현재 plugin 릴리스: <code data-adapter-version>0.2.32</code> &middot; DSH <code>0.2.2-rc.1+</code>에서 테스트됨</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 현재 plugin 릴리스: <code data-adapter-version>0.2.33</code> &middot; DSH <code>0.2.2-rc.1+</code>에서 테스트됨</sub>
 </p>
 
 <p align="center">
@@ -328,7 +328,7 @@ node src/install/cli.mjs grok
 | `dsh_spawn_worker` | 비동기 dispatch, job id 반환(병렬 fan-out용); 결과는 `dsh_worker_result`로 수집 |
 | `dsh_worker_watch` | 커서로 실행 중인 job의 실시간 이벤트 추적 |
 | `dsh_worker_log` | job 하나의 제한된 step/tool/text/turn 이벤트 로그 읽기 |
-| `dsh_worker_message` | 실행 중인 worker에 메시지 steer/interrupt/queue(`steer`/`interrupt`/`queue`), 선택적 `client_message_id`로 중복 제거 |
+| `dsh_worker_message` | 실행 중인 worker에 메시지 steer/interrupt/queue(`steer`/`interrupt`/`queue`/`inject`), 선택적 `client_message_id`로 중복 제거 |
 | `dsh_worker_diff` | worker가 변경한 파일 확인(턴별 `workspaceChanges` 요약); `index`로 단일 파일 diff |
 | `dsh_worker_inbox` | 실행 중인 worker의 대기 중 inbox 확인; 아직 가져오지 않은 메시지 철회 또는 편집 |
 | `dsh_worker_history` | 필터, 페이지네이션, 통계로 저장된 worker 기록 조회 |

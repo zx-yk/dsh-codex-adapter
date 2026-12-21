@@ -24,7 +24,8 @@ test('message steers a running hub job and records delivery', async () => {
   assert.equal(result.delivery, 'steered');
   assert.equal(seen.length, 1);
   assert.match(seen[0].content?.[0]?.text ?? '', /focus on tests/);
-  assert.equal(job.messages.delivered, 1);
+  assert.equal(job.messages.delivered, 0);
+  assert.equal(job.messages.pending, 1);
 });
 
 test('message refuses a settled job', async () => {

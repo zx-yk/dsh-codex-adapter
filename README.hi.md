@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; वर्तमान प्लगइन रिलीज: <code data-adapter-version>0.2.32</code> &middot; DSH <code>0.2.2-rc.1+</code> के साथ परीक्षित</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; वर्तमान प्लगइन रिलीज: <code data-adapter-version>0.2.33</code> &middot; DSH <code>0.2.2-rc.1+</code> के साथ परीक्षित</sub>
 </p>
 
 <p align="center">
@@ -328,7 +328,7 @@ node src/install/cli.mjs grok
 | `dsh_spawn_worker` | एसिंक्रोनस टास्क डिस्पैच, job id रिटर्न करता है (समानांतर fan-out के लिए); परिणाम `dsh_worker_result` से इकट्ठा करें |
 | `dsh_worker_watch` | कर्सर के साथ चालू job की लाइव घटनाएँ देखें |
 | `dsh_worker_log` | एक job का सीमित step/tool/text/turn इवेंट लॉग पढ़ें |
-| `dsh_worker_message` | चालू worker को संदेश steer/interrupt/queue करें (`steer`/`interrupt`/`queue`), वैकल्पिक `client_message_id` से डुप्लिकेट रोकें |
+| `dsh_worker_message` | चालू worker को संदेश steer/interrupt/queue करें (`steer`/`interrupt`/`queue`/`inject`), वैकल्पिक `client_message_id` से डुप्लिकेट रोकें |
 | `dsh_worker_diff` | देखें कि worker ने कौन सी फ़ाइलें बदलीं (प्रति turn `workspaceChanges` सारांश); एक फ़ाइल diff के लिए `index` दें |
 | `dsh_worker_inbox` | चालू worker के लंबित inbox का निरीक्षण करें; अभी तक दावा न किया गया संदेश वापस लें या संपादित करें |
 | `dsh_worker_history` | फ़िल्टर, पेजिनेशन और आँकड़ों के साथ सहेजा गया worker इतिहास क्वेरी करें |

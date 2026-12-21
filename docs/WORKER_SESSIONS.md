@@ -12,8 +12,8 @@ surface lets an orchestrator follow, steer, continue and inspect that session.
 | `dsh_worker_status` | Read the current view (`failure_kind`, tokens, route) |
 | `dsh_worker_watch` | Follow live events with a cursor |
 | `dsh_worker_log` | Read the bounded step/tool/text/turn event ring |
-| `dsh_worker_message` | Steer / interrupt / queue a **running** job; optional `client_message_id` dedupe |
-| `dsh_worker_inbox` | List a running worker's pending inbox; withdraw or edit an unclaimed message |
+| `dsh_worker_message` | Steer / interrupt / queue / inject a **running** job; optional `client_message_id` dedupe |
+| `dsh_worker_inbox` | List, withdraw, edit or clear a running worker's pending inbox |
 | `dsh_worker_diff` | Changed files per turn and per-file unified diff (`workspaceChanges`) |
 | `dsh_worker_history` | Query persisted worker history with filters, pagination and stats |
 | `dsh_worker_worktree` | List a repository's git worktrees, or remove one created by an isolated dispatch |
@@ -62,7 +62,15 @@ delivers nothing. `mode` is one of:
 
 - `steer` (default) — fold the text into the current turn at the next step boundary;
 - `interrupt` — cancel the active turn first, wait for idle, then steer the correction;
-- `queue` — run the text as a separate next turn after the current work settles.
+- `queue` — run the text as a separate next turn after the current work settles;
+- `inject` — add the text for the next step boundary without waking an idle driver.
+
+`position: "front"` puts the message ahead of already-pending messages in the
+same queue (steer / queue / inject); the default `"back"` appends. The job view
+`messages` object counts ledger states: `delivered` (model-visible), `pending`
+(queued or claimed) and `refused` (discarded or withdrawn). `dsh_worker_message`
+and `dsh_worker_inbox` apply to hub worker jobs only: standalone and external
+CLI workers have no native inbox and are refused with a clear error.
 
 ## Budget caps
 
@@ -88,14 +96,14 @@ writer in the workspace.
 
 ## Sidebar projects
 
-New Hub sessions default to **One project for all tasks** (`project_mode: "single"`).
+New Hub sessions default to **Group all sessions into one project** (`project_mode: "single"`).
 The host uses the original session directory for membership in **Codex Tasks**.
 Before starting a worker, the adapter uses the DSH working-directory service
 to select the actual task directory. Locks, worktrees and job status still use
 that directory. A failed switch stops the task. Warm and cold continuations
 keep the initial grouping choice and reselect the task directory.
 
-In **Global configuration → Dispatch**, choose **One project per working directory**
+In **Global configuration → Dispatch**, choose **Create a project per working directory**
 (`project_mode: "per-cwd"`) for the previous behavior or for hosts without
 `workingDirectory.set`. In single-project mode, `project_path` accepts an
 absolute directory and defaults to `~/.config/dsh-adapter/projects/codex-tasks`
@@ -145,6 +153,8 @@ failure_kind: timeout | stall | lease | cancelled | agent_error | turn_failed
 
 `dsh_worker_inbox` lists a running worker's `next_step` / `next_turn` messages
 with their ledger status. `action="withdraw"` removes a still-pending message
-by `message_id`; `action="edit"` replaces its text. A claimed message can no
-longer be changed. `dsh_worker_history` queries the durable task history
+by `message_id`; `action="edit"` replaces its text; `action="clear"` empties
+both queues in one call (native `inbox.clear()`, falling back to removing each
+pending id where the host has no `clear`). A claimed message can no longer be
+changed. `dsh_worker_history` queries the durable task history
 across restarts with optional tier/status/source filters.

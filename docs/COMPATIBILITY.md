@@ -9,9 +9,12 @@
 | unknown | unknown | fail closed only when the host API is missing |
 
 `dsh_worker_continue` needs `agents.resume` for a cold continuation and a live
-agent for a warm one. `dsh_worker_message` needs `agent.steer`. When the host
-does not expose them, the tools return a clear error instead of silently
-starting a new, amnesiac worker.
+agent for a warm one. `dsh_worker_message` needs `agent.steer` for the default
+`steer` / `interrupt` modes; `queue` uses `agent.followup` (or `agent.send`),
+and `inject` uses `agent.inject` (or `agent.send`). `position: "front"` and
+`dsh_worker_inbox` need the host inbox API (`inbox.prepend`, `inbox.remove`,
+`inbox.replace`, `inbox.clear`). When the host does not expose them, the tools
+return a clear error instead of silently starting a new, amnesiac worker.
 
 The hub `/doctor` response includes:
 

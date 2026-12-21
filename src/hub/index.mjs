@@ -213,6 +213,21 @@ export class WorkerRegistry {
     if (entry) { entry.status = status; entry.updatedAt = new Date().toISOString(); }
     else job.messageLog.push({ id: message.id, status, at: new Date().toISOString() });
     if (job.messageLog.length > 50) job.messageLog.splice(0, job.messageLog.length - 50);
+    job.messages = this.messageCounts(job);
+  }
+
+  /**
+   * Delivery-ledger summary: delivered = model-visible; pending = queued or
+   * claimed but not yet delivered; refused = discarded or withdrawn.
+   */
+  messageCounts(job) {
+    const counts = { delivered: 0, pending: 0, refused: 0 };
+    for (const entry of job.messageLog ?? []) {
+      if (entry.status === 'delivered') counts.delivered += 1;
+      else if (entry.status === 'discarded' || entry.status === 'withdrawn') counts.refused += 1;
+      else if (entry.status === 'queued' || entry.status === 'claimed') counts.pending += 1;
+    }
+    return counts;
   }
 
   /** Stop a job the moment it crosses a budget cap (no 30s watchdog wait). */
@@ -852,13 +867,16 @@ export class WorkerRegistry {
    * runtime outright, which killed the session and made dsh_worker_continue
    * impossible. Interrupt keeps the session alive for a follow-up.
    */
-  async message(id, text, { mode = 'steer', client_message_id: clientMessageId } = {}) {
+  async message(id, text, { mode = 'steer', client_message_id: clientMessageId, position = 'back' } = {}) {
     const job = this.jobs.get(id);
     if (!job) throw new Error(`no such job: ${id}`);
     if (job.status !== 'running') throw new Error(`worker is ${job.status}; use dsh_worker_continue for completed work`);
-    if (!['steer', 'interrupt', 'queue'].includes(mode)) throw new Error('mode must be steer | interrupt | queue');
+    if (!['steer', 'interrupt', 'queue', 'inject'].includes(mode)) throw new Error('mode must be steer | interrupt | queue | inject');
+    if (position !== 'back' && position !== 'front') throw new Error('position must be front | back');
+    if (mode === 'interrupt' && position === 'front') throw new Error('position="front" is not supported with mode="interrupt"');
     const agent = job.handle?.agent;
-    if (!agent?.steer) throw new Error('this worker does not support live messages');
+    if (!agent) throw new Error('this worker does not support live messages');
+    if ((mode === 'steer' || mode === 'interrupt') && typeof agent.steer !== 'function') throw new Error('this worker does not support live messages');
     if (clientMessageId !== undefined) {
       if (typeof clientMessageId !== 'string' || clientMessageId.trim() === '' || clientMessageId.length > 200) throw new Error('client_message_id must be a non-empty string up to 200 chars');
       if ((job.messageLog ?? []).some((m) => m.id === clientMessageId)) {
@@ -866,6 +884,13 @@ export class WorkerRegistry {
       }
     }
     const message = Object.freeze({ ...userMessage(String(text)), ...(clientMessageId === undefined ? {} : { id: clientMessageId }), source: { kind: 'dsh-adapter-orchestrator' } });
+    const inbox = agent.inbox;
+    const atFront = position === 'front';
+    // prepend() writes the queue directly and does not wake an idle driver, so
+    // a waking mode (steer/queue) at the front wakes explicitly when needed.
+    const wakeIfIdle = () => {
+      try { if (agent.status === 'idle' && typeof agent.wakeDriver === 'function') agent.wakeDriver(false); } catch { /* best effort */ }
+    };
     if (mode === 'queue') {
       // Queue a separate next-turn message: unlike steer it does not join the
       // current step, and unlike interrupt it does not cancel active work.
@@ -873,14 +898,31 @@ export class WorkerRegistry {
       // synchronously, and the tracking handler only accepts messages already
       // in the ledger.
       this.noteMessage(job, message, 'queued');
-      if (typeof agent.followup === 'function') agent.followup(message);
+      if (atFront) {
+        if (typeof inbox?.prepend !== 'function') { this.noteMessage(job, message, 'discarded'); this.publish(); throw new Error('this host has no inbox.prepend; position="front" is unavailable'); }
+        inbox.prepend('next-turn', message);
+        wakeIfIdle();
+      } else if (typeof agent.followup === 'function') agent.followup(message);
       else if (typeof agent.send === 'function') agent.send(message, 'next-turn', true);
-      else { this.noteMessage(job, message, 'discarded'); throw new Error('this host has no agent.followup/agent.send; queue mode is unavailable'); }
+      else { this.noteMessage(job, message, 'discarded'); this.publish(); throw new Error('this host has no agent.followup/agent.send; queue mode is unavailable'); }
       job.queuedTurns = (job.queuedTurns ?? 0) + 1;
-      job.messages = job.messages ?? { delivered: 0, pending: 0, refused: 0 };
-      job.messages.delivered += 1;
       this.publish();
-      return { accepted: true, job_id: id, message_id: message.id, delivery: 'queued' };
+      return { accepted: true, job_id: id, message_id: message.id, delivery: 'queued', ...(atFront ? { position: 'front' } : {}) };
+    }
+    if (mode === 'inject') {
+      // Non-waking insert for the next step boundary: hand context to a
+      // running worker without starting a new turn if it is idle.
+      this.noteMessage(job, message, 'queued');
+      try {
+        if (atFront) {
+          if (typeof inbox?.prepend !== 'function') throw new Error('this host has no inbox.prepend; position="front" is unavailable');
+          inbox.prepend('next-step', message);
+        } else if (typeof agent.inject === 'function') agent.inject(message);
+        else if (typeof agent.send === 'function') agent.send(message, 'next-step', false);
+        else throw new Error('this host has no agent.inject/agent.send; inject mode is unavailable');
+      } catch (err) { this.noteMessage(job, message, 'discarded'); this.publish(); throw err; }
+      this.publish();
+      return { accepted: true, job_id: id, message_id: message.id, delivery: 'injected', ...(atFront ? { position: 'front' } : {}) };
     }
     const delivery = mode === 'interrupt' ? 'interrupted' : 'steered';
     if (mode === 'interrupt') {
@@ -924,8 +966,6 @@ export class WorkerRegistry {
         } else {
           this.noteMessage(job, message, 'queued');
           agent.steer(message);
-          job.messages = job.messages ?? { delivered: 0, pending: 0, refused: 0 };
-          job.messages.delivered += 1;
           this.publish();
           outcome = { accepted: true, job_id: id, message_id: message.id, delivery };
         }
@@ -942,12 +982,16 @@ export class WorkerRegistry {
       return outcome;
     }
     this.noteMessage(job, message, 'queued');
-    try { agent.steer(message); }
-    catch (err) { this.noteMessage(job, message, 'discarded'); this.publish(); throw err; }
-    job.messages = job.messages ?? { delivered: 0, pending: 0, refused: 0 };
-    job.messages.delivered += 1;
+    if (atFront) {
+      if (typeof inbox?.prepend !== 'function') { this.noteMessage(job, message, 'discarded'); this.publish(); throw new Error('this host has no inbox.prepend; position="front" is unavailable'); }
+      try { inbox.prepend('next-step', message); wakeIfIdle(); }
+      catch (err) { this.noteMessage(job, message, 'discarded'); this.publish(); throw err; }
+    } else {
+      try { agent.steer(message); }
+      catch (err) { this.noteMessage(job, message, 'discarded'); this.publish(); throw err; }
+    }
     this.publish();
-    return { accepted: true, job_id: id, message_id: message.id, delivery };
+    return { accepted: true, job_id: id, message_id: message.id, delivery, ...(atFront ? { position: 'front' } : {}) };
   }
 
   /**
@@ -1006,6 +1050,33 @@ export class WorkerRegistry {
     if (replaced) this.publish();
     return { job_id: id, message_id: messageId, replaced: !!replaced };
   }
+
+  /**
+   * Clear every pending inbox message of a running worker in one call: native
+   * inbox.clear() when the host has it, otherwise remove() each pending id.
+   * Cleared messages are recorded as withdrawn in the ledger.
+   */
+  clearInbox(id) {
+    const job = this.jobs.get(id);
+    if (!job) throw new Error(`no such job: ${id}`);
+    const inbox = job.handle?.agent?.inbox;
+    if (!inbox) throw new Error('this host has no agent.inbox; clear is unavailable');
+    const ids = [...(inbox.nextStep ?? []), ...(inbox.nextTurn ?? [])]
+      .map((m) => m?.id).filter((x) => typeof x === 'string');
+    let cleared = 0;
+    if (typeof inbox.clear === 'function') {
+      inbox.clear();
+      cleared = ids.length;
+    } else if (typeof inbox.remove === 'function') {
+      for (const messageId of ids) if (inbox.remove(messageId)) cleared += 1;
+    } else {
+      throw new Error('this host has no inbox.clear or inbox.remove; clear is unavailable');
+    }
+    for (const messageId of ids) this.noteMessage(job, { id: messageId }, 'withdrawn');
+    if (cleared > 0) this.publish();
+    return { job_id: id, cleared, message_ids: ids };
+  }
+
 
   /** Continue a settled hub job in the same worker session. */
   async continueJob(id, text, { timeout_seconds } = {}) {
@@ -1906,10 +1977,11 @@ export async function apply(ctx) {
             // 'interrupt' aborts the active turn before delivering, 'queue'
             // schedules a separate next turn, anything else stays 'steer'.
             const mode = ['interrupt', 'queue'].includes(body?.mode) ? body.mode : 'steer';
+            const position = ['front', 'back'].includes(body?.position) ? body.position : 'back';
             const clientMessageId = typeof body?.client_message_id === 'string' && body.client_message_id.trim() !== ''
               ? body.client_message_id : undefined;
             try {
-              const result = await hub.message(parts[0], text, { mode, ...(clientMessageId === undefined ? {} : { client_message_id: clientMessageId }) });
+              const result = await hub.message(parts[0], text, { mode, position, ...(clientMessageId === undefined ? {} : { client_message_id: clientMessageId }) });
               return sendJson(res, 200, { ok: true, ...result });
             } catch (err) {
               return sendJson(res, err?.message?.startsWith('no such job') ? 404 : 409, { ok: false, error: err?.message ?? String(err) });
@@ -1917,6 +1989,10 @@ export async function apply(ctx) {
           }
           if (req.method === 'GET' && parts.length === 2 && parts[1] === 'inbox') {
             try { return sendJson(res, 200, { ok: true, ...hub.inbox(parts[0]) }); }
+            catch (err) { return sendJson(res, err?.message?.startsWith('no such job') ? 404 : 409, { ok: false, error: err?.message ?? String(err) }); }
+          }
+          if (req.method === 'POST' && parts.length === 3 && parts[1] === 'inbox' && parts[2] === 'clear') {
+            try { return sendJson(res, 200, { ok: true, ...hub.clearInbox(parts[0]) }); }
             catch (err) { return sendJson(res, err?.message?.startsWith('no such job') ? 404 : 409, { ok: false, error: err?.message ?? String(err) }); }
           }
           // /jobs/{id}/inbox/{messageId}/withdraw|edit — the message id is a

@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Текущий релиз плагина: <code data-adapter-version>0.2.32</code> &middot; Проверено с DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Текущий релиз плагина: <code data-adapter-version>0.2.33</code> &middot; Проверено с DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -328,7 +328,7 @@ node src/install/cli.mjs grok
 | `dsh_spawn_worker` | Асинхронная отправка задачи, возвращает id задания (для параллельного веера); результаты собираются с помощью `dsh_worker_result` |
 | `dsh_worker_watch` | Отслеживать живые события выполняющегося задания по курсору |
 | `dsh_worker_log` | Читать ограниченный журнал событий step/tool/text/turn одного задания |
-| `dsh_worker_message` | Направить, прервать или поставить в очередь сообщение для выполняющегося worker (`steer`/`interrupt`/`queue`), необязательный `client_message_id` для дедупликации |
+| `dsh_worker_message` | Направить, прервать или поставить в очередь сообщение для выполняющегося worker (`steer`/`interrupt`/`queue`/`inject`), необязательный `client_message_id` для дедупликации |
 | `dsh_worker_diff` | Посмотреть, какие файлы изменил worker (сводка `workspaceChanges` за ход); передайте `index` для diff одного файла |
 | `dsh_worker_inbox` | Просмотреть ожидающий inbox выполняющегося worker; отозвать или изменить ещё не забранное сообщение |
 | `dsh_worker_history` | Запросить сохранённую историю worker с фильтрами, пагинацией и статистикой |

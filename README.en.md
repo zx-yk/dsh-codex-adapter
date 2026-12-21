@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code data-adapter-version>0.2.32</code> &middot; Requires DSH <code>0.2.2-rc.1+</code> running (hub mode)</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code data-adapter-version>0.2.33</code> &middot; Requires DSH <code>0.2.2-rc.1+</code> running (hub mode)</sub>
 </p>
 
 <p align="center">
@@ -156,9 +156,9 @@ The plugin's marketplace entry exposes the same tools. Ask for a worker, or use 
 | `dsh_worker_result` | Fetch a job's final result, optionally waiting |
 | `dsh_worker_watch` | Follow a running job: new tool calls, arguments, results and assistant text since a cursor |
 | `dsh_worker_log` | Read the bounded step/tool/text/turn log of one job |
-| `dsh_worker_message` | Steer, interrupt or queue a message for a running worker; optional `client_message_id` dedupe |
+| `dsh_worker_message` | Steer, interrupt, queue or inject a message for a running worker (with `position: "front"` ordering); optional `client_message_id` dedupe |
 | `dsh_worker_diff` | See which files a worker changed (per-turn `workspaceChanges` summary); pass `index` for one file diff |
-| `dsh_worker_inbox` | Inspect a running worker's pending inbox; withdraw or edit a message not yet claimed |
+| `dsh_worker_inbox` | Inspect a running worker's pending inbox; withdraw, edit or clear messages not yet claimed |
 | `dsh_worker_history` | Query persisted worker history with filters, pagination and stats |
 | `dsh_worker_worktree` | List a repository's git worktrees, or remove one created by an isolated dispatch |
 | `dsh_worker_continue` | Continue a settled worker in the same session |

@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 現行プラグインリリース: <code data-adapter-version>0.2.32</code> &middot; 動作確認済み DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 現行プラグインリリース: <code data-adapter-version>0.2.33</code> &middot; 動作確認済み DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -326,7 +326,7 @@ node src/install/cli.mjs grok
 | `dsh_spawn_worker` | 非同期ディスパッチ。ジョブ id を返します (並列 fan-out 用)。結果は `dsh_worker_result` で収集します |
 | `dsh_worker_watch` | 実行中のジョブのライブイベントをカーソルで追跡 |
 | `dsh_worker_log` | 1 ジョブの有界な step/tool/text/turn イベントログを読む |
-| `dsh_worker_message` | 実行中の worker にメッセージを steer/interrupt/queue（`steer`/`interrupt`/`queue`）、任意の `client_message_id` で重複排除 |
+| `dsh_worker_message` | 実行中の worker にメッセージを steer/interrupt/queue（`steer`/`interrupt`/`queue`/`inject`）、任意の `client_message_id` で重複排除 |
 | `dsh_worker_diff` | worker が変更したファイルを確認（ターンごとの `workspaceChanges` 要約）。`index` で 1 ファイルの diff |
 | `dsh_worker_inbox` | 実行中の worker の保留中 inbox を確認。未取得のメッセージを撤回または編集 |
 | `dsh_worker_history` | フィルタ・ページネーション・統計付きで永続化された worker 履歴を検索 |

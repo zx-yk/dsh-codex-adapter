@@ -22,7 +22,7 @@ import { dispatchFailure, classifyHubError, createIdempotencyCache } from './res
 // switch to the plugin's own directory before any dispatch.
 const sandboxTemp = prepareSandboxTemp();
 
-const server = new McpServer({ name: 'dsh-adapter', version: '0.2.32' });
+const server = new McpServer({ name: 'dsh-adapter', version: '0.2.33' });
 
 const tierSchema = z.enum(['flash', 'pro']).optional().describe('Worker model tier. flash = mechanical, well-scoped work (single-file edits, lookups, formatting); pro = multi-file changes, debugging, design judgment. Omit to use the session default. Ignored when worker= is set.');
 const effortSchema = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional().describe('Reasoning effort for the worker (off, minimal, low, medium, high, xhigh, max). Omit to use the session default. With worker= it only applies when passed explicitly and the profile supports it (agy maps to low/medium/high).');
@@ -836,11 +836,11 @@ server.registerTool('dsh_worker_diff', {
 });
 
 server.registerTool('dsh_worker_inbox', {
-  title: 'Inspect or edit a running worker inbox',
-  description: 'Inspect the pending inbox of a RUNNING hub worker (messages queued for the next step or next turn, with their delivery status), or withdraw/edit a message that has not been claimed yet. action="list" (default) returns next_step/next_turn; action="withdraw" removes one pending message by message_id; action="edit" replaces the text of one pending message. Once a message is claimed by a step it can no longer be withdrawn.',
+  title: 'Inspect, edit or clear a running worker inbox',
+  description: 'Inspect the pending inbox of a RUNNING hub worker (messages queued for the next step or next turn, with their delivery status), or withdraw/edit/clear messages that have not been claimed yet. Hub worker jobs only: standalone and external CLI workers have no native inbox. action="list" (default) returns next_step/next_turn; action="withdraw" removes one pending message by message_id; action="edit" replaces the text of one pending message; action="clear" empties both queues in one call. Once a message is claimed by a step it can no longer be withdrawn.',
   inputSchema: {
     job_id: z.string(),
-    action: z.enum(['list', 'withdraw', 'edit']).default('list').describe('list = show pending inbox; withdraw = remove a pending message; edit = replace its text'),
+    action: z.enum(['list', 'withdraw', 'edit', 'clear']).default('list').describe('list = show pending inbox; withdraw = remove a pending message; edit = replace its text; clear = remove every pending message'),
     message_id: z.string().optional().describe('Message id for withdraw/edit (from a previous dsh_worker_message or the inbox list)'),
     message: z.string().min(1).max(16000).optional().describe('New text for action="edit"'),
   },
@@ -852,6 +852,7 @@ server.registerTool('dsh_worker_inbox', {
       if (!message_id) return text({ error: 'message_id is required for action="withdraw"' });
       return text(await hub.withdraw(job_id, message_id));
     }
+    if (action === 'clear') return text(await hub.clearInbox(job_id));
     if (action === 'edit') {
       if (!message_id) return text({ error: 'message_id is required for action="edit"' });
       if (!message) return text({ error: 'message is required for action="edit"' });
@@ -901,19 +902,20 @@ server.registerTool('dsh_worker_worktree', {
 });
 
 server.registerTool('dsh_worker_message', {
-  title: 'Steer or interrupt a running DSH worker',
-  description: 'Reach a RUNNING hub worker without starting a new dispatch. mode="steer" (default) queues the text for the next step boundary, so the worker keeps the work it already did. mode="interrupt" aborts the active turn immediately and then delivers the text, for when the worker is heading the wrong way and a step boundary is too late. The session survives either way: dsh_worker_continue can follow up afterwards. Use dsh_worker_continue for work that has already settled.',
+  title: 'Steer, interrupt, queue or inject a message into a running DSH worker',
+  description: 'Reach a RUNNING hub worker without starting a new dispatch. Hub worker jobs only: standalone and external CLI workers have no native inbox. mode="steer" (default) queues the text for the next step boundary, so the worker keeps the work it already did. mode="interrupt" aborts the active turn immediately and then delivers the text, for when the worker is heading the wrong way and a step boundary is too late. mode="queue" runs the text as a separate next turn after the current work settles. mode="inject" inserts the text for the next step boundary without waking an idle driver. position="front" puts the message before already-pending messages of the same queue (steer/queue/inject). The session survives all modes: dsh_worker_continue can follow up afterwards. Use dsh_worker_continue for work that has already settled.',
   inputSchema: {
     job_id: z.string(),
     message: z.string().min(1).max(16000),
-    mode: z.enum(['steer', 'interrupt', 'queue']).optional().describe('steer = fold into the current turn at the next step boundary (default); interrupt = abort the active turn now, then deliver; queue = run as a separate next turn after the current work settles.'),
+    mode: z.enum(['steer', 'interrupt', 'queue', 'inject']).optional().describe('steer = fold into the current turn at the next step boundary (default); interrupt = abort the active turn now, then deliver; queue = run as a separate next turn after the current work settles; inject = add to the next step boundary without waking an idle driver.'),
+    position: z.enum(['back', 'front']).optional().describe('back (default) appends to the queue; front puts the message ahead of already-pending messages in the same queue (steer/queue/inject only).'),
     client_message_id: z.string().min(1).max(200).optional().describe('Optional idempotency key for this message: resending with the same id returns duplicate=true instead of delivering twice.'),
   },
-}, async ({ job_id, message, mode, client_message_id }) => {
-  if (!job_id.startsWith('hub-')) return text({ error: 'live messages are only supported for hub jobs' });
+}, async ({ job_id, message, mode, client_message_id, position }) => {
+  if (!job_id.startsWith('hub-')) return text({ error: 'live messages (steer/queue/inject) are only supported for hub worker jobs' });
   if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
   try {
-    return text(await hub.message(job_id, message, mode, client_message_id));
+    return text(await hub.message(job_id, message, mode, client_message_id, position));
   } catch (err) { return text({ error: err?.message ?? String(err) }); }
 });
 

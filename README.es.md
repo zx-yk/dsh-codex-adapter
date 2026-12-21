@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Versión actual del plugin: <code data-adapter-version>0.2.32</code> &middot; Probado con DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Versión actual del plugin: <code data-adapter-version>0.2.33</code> &middot; Probado con DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -328,7 +328,7 @@ Desinstalar: `node src/install/cli.mjs uninstall-grok`
 | `dsh_spawn_worker` | Despacho asíncrono de tareas, devuelve un job id (para fan-out en paralelo); recoge los resultados con `dsh_worker_result` |
 | `dsh_worker_watch` | Seguir los eventos en vivo de un job en ejecución con un cursor |
 | `dsh_worker_log` | Leer el registro acotado de eventos step/tool/text/turn de un job |
-| `dsh_worker_message` | Dirigir, interrumpir o encolar un mensaje para un worker en ejecución (`steer`/`interrupt`/`queue`), con `client_message_id` opcional para deduplicar |
+| `dsh_worker_message` | Dirigir, interrumpir o encolar un mensaje para un worker en ejecución (`steer`/`interrupt`/`queue`/`inject`), con `client_message_id` opcional para deduplicar |
 | `dsh_worker_diff` | Ver qué archivos cambió un worker (resumen de `workspaceChanges` por turno); pasa `index` para el diff de un archivo |
 | `dsh_worker_inbox` | Inspeccionar la bandeja pendiente de un worker en ejecución; retirar o editar un mensaje aún no reclamado |
 | `dsh_worker_history` | Consultar el historial persistente de workers con filtros, paginación y estadísticas |

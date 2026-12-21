@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Geçerli eklenti sürümü: <code data-adapter-version>0.2.32</code> &middot; DSH <code>0.2.2-rc.1+</code> ile test edildi</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Geçerli eklenti sürümü: <code data-adapter-version>0.2.33</code> &middot; DSH <code>0.2.2-rc.1+</code> ile test edildi</sub>
 </p>
 
 <p align="center">
@@ -328,7 +328,7 @@ Kaldırma: `node src/install/cli.mjs uninstall-grok`
 | `dsh_spawn_worker` | Eşzamansız görev gönderimi, iş kimliği döndürür (paralel fan-out için); sonuçları `dsh_worker_result` ile toplayın |
 | `dsh_worker_watch` | Çalışan bir işin canlı olaylarını imleçle izle |
 | `dsh_worker_log` | Bir işin sınırlı step/tool/text/turn olay günlüğünü oku |
-| `dsh_worker_message` | Çalışan bir worker'a mesaj yönlendir, kes veya kuyruğa al (`steer`/`interrupt`/`queue`), isteğe bağlı `client_message_id` ile tekilleştir |
+| `dsh_worker_message` | Çalışan bir worker'a mesaj yönlendir, kes veya kuyruğa al (`steer`/`interrupt`/`queue`/`inject`), isteğe bağlı `client_message_id` ile tekilleştir |
 | `dsh_worker_diff` | Worker'ın hangi dosyaları değiştirdiğini gör (tur başına `workspaceChanges` özeti); tek dosya diff'i için `index` ver |
 | `dsh_worker_inbox` | Çalışan bir worker'ın bekleyen gelen kutusunu incele; henüz alınmamış bir mesajı geri çek veya düzenle |
 | `dsh_worker_history` | Kalıcı worker geçmişini filtre, sayfalama ve istatistikle sorgula |

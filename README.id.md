@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Rilis plugin saat ini: <code data-adapter-version>0.2.32</code> &middot; Diuji dengan DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Rilis plugin saat ini: <code data-adapter-version>0.2.33</code> &middot; Diuji dengan DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -328,7 +328,7 @@ Uninstall: `node src/install/cli.mjs uninstall-grok`
 | `dsh_spawn_worker` | Dispatch asinkron, mengembalikan job id (untuk fan-out paralel); kumpulkan hasil dengan `dsh_worker_result` |
 | `dsh_worker_watch` | Ikuti peristiwa langsung job yang berjalan dengan kursor |
 | `dsh_worker_log` | Baca log peristiwa step/tool/text/turn yang dibatasi untuk satu job |
-| `dsh_worker_message` | Arahkan, hentikan, atau antrekan pesan untuk worker yang berjalan (`steer`/`interrupt`/`queue`), `client_message_id` opsional untuk deduplikasi |
+| `dsh_worker_message` | Arahkan, hentikan, atau antrekan pesan untuk worker yang berjalan (`steer`/`interrupt`/`queue`/`inject`), `client_message_id` opsional untuk deduplikasi |
 | `dsh_worker_diff` | Lihat file mana yang diubah worker (ringkasan `workspaceChanges` per giliran); berikan `index` untuk diff satu file |
 | `dsh_worker_inbox` | Periksa inbox tertunda worker yang berjalan; tarik atau edit pesan yang belum diambil |
 | `dsh_worker_history` | Kueri riwayat worker persisten dengan filter, paginasi, dan statistik |

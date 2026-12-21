@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Phiên bản plugin hiện tại: <code data-adapter-version>0.2.32</code> &middot; Đã kiểm thử với DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Phiên bản plugin hiện tại: <code data-adapter-version>0.2.33</code> &middot; Đã kiểm thử với DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -328,7 +328,7 @@ Gỡ cài đặt: `node src/install/cli.mjs uninstall-grok`
 | `dsh_spawn_worker` | Điều phối tác vụ bất đồng bộ, trả về job id (cho fan-out song song); thu kết quả bằng `dsh_worker_result` |
 | `dsh_worker_watch` | Theo dõi sự kiện trực tiếp của job đang chạy bằng con trỏ |
 | `dsh_worker_log` | Đọc nhật ký sự kiện step/tool/text/turn có giới hạn của một job |
-| `dsh_worker_message` | Điều hướng, ngắt hoặc xếp hàng tin nhắn cho worker đang chạy (`steer`/`interrupt`/`queue`), `client_message_id` tùy chọn để chống trùng |
+| `dsh_worker_message` | Điều hướng, ngắt hoặc xếp hàng tin nhắn cho worker đang chạy (`steer`/`interrupt`/`queue`/`inject`), `client_message_id` tùy chọn để chống trùng |
 | `dsh_worker_diff` | Xem worker đã sửa những tệp nào (tóm tắt `workspaceChanges` theo lượt); truyền `index` để lấy diff một tệp |
 | `dsh_worker_inbox` | Kiểm tra hộp thư đang chờ của worker đang chạy; rút hoặc sửa một tin nhắn chưa được nhận |
 | `dsh_worker_history` | Truy vấn lịch sử worker được lưu với bộ lọc, phân trang và thống kê |

@@ -120,11 +120,12 @@ export const hub = {
   },
   cancel: (id) => call(`/jobs/${safeId(id)}/cancel`, { method: 'POST' }).then((b) => b.job),
   log: (id) => call(`/jobs/${safeId(id)}/log`).then((b) => ({ job: b.job, log: b.log ?? [] })),
-  message: (id, message, mode, clientMessageId) => call(`/jobs/${safeId(id)}/message`, {
+  message: (id, message, mode, clientMessageId, position) => call(`/jobs/${safeId(id)}/message`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       message,
       ...(mode === undefined ? {} : { mode }),
+      ...(position === undefined ? {} : { position }),
       ...(clientMessageId === undefined ? {} : { client_message_id: clientMessageId }),
     }),
   }),
@@ -138,6 +139,9 @@ export const hub = {
   }).then((b) => b.job),
   // Pending inbox of a running worker, and withdraw/edit of a still-pending message.
   inbox: (id) => call(`/jobs/${safeId(id)}/inbox`),
+  clearInbox: (id) => call(`/jobs/${safeId(id)}/inbox/clear`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}),
+  }),
   withdraw: (id, messageId) => call(`/jobs/${safeId(id)}/inbox/${encodeURIComponent(String(messageId))}/withdraw`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}),
   }),

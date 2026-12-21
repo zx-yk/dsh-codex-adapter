@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.32</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.33</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
 </p>
 
 <p align="center">
@@ -65,10 +65,10 @@ hub worker 就是一个真实的 DSH agent 会话：`dsh_worker_continue`、`dsh
 
    宿主插件会挂载本地 hub，worker 作为本实例内的 DSH 会话运行，复用 DSH 已配置的模型凭据。
 
-   进入 **全局配置 → 派发 → 新任务放在哪个项目？** 可以选择新会话在 DSH 侧栏中的位置。
+   进入 **全局配置 → 派发 → 新会话的项目归属** 可以选择新会话在 DSH 侧栏中的位置。
 
-   - **所有任务放在同一个项目（默认）**。不同目录的任务都放进 `Codex Tasks`，每个任务仍有独立会话，文件操作和目录锁仍按任务指定的工作目录执行。项目目录留空时使用 `~/.config/dsh-adapter/projects/codex-tasks`。也可指定本机绝对路径，已有项目沿用原名。
-   - **每个工作目录单独建项目**。同一目录的任务复用对应项目，不同目录的任务分开显示。
+   - **全部归入同一项目（默认）**。不同目录的任务都放进 `Codex Tasks`，每个任务仍有独立会话，文件操作和目录锁仍按任务指定的工作目录执行。项目目录留空时使用 `~/.config/dsh-adapter/projects/codex-tasks`。也可指定本机绝对路径，已有项目沿用原名。
+   - **按工作目录分别创建项目**。同一目录的任务复用对应项目，不同目录的任务分开显示。
 
    更改设置只影响新建的 Hub 会话，已有会话和续接任务保留在原项目中。
 
@@ -160,9 +160,9 @@ spawn ds-pro 审查 db/migrations 下的迁移并列出风险
 | `dsh_worker_result` | 取任务最终结果，可等待 |
 | `dsh_worker_watch` | 跟进运行中的任务：按 cursor 返回新的工具调用、参数、结果与助手文本 |
 | `dsh_worker_log` | 读取单个任务有界的步骤/工具/文本/回合日志 |
-| `dsh_worker_message` | 给运行中的 worker 追加指令（`steer` / `interrupt` / `queue`），可带 `client_message_id` 去重 |
+| `dsh_worker_message` | 给运行中的 worker 追加指令（`steer` / `interrupt` / `queue` / `inject`，可置前到队首），可带 `client_message_id` 去重 |
 | `dsh_worker_diff` | 查看 worker 改了哪些文件（`workspaceChanges` 每轮摘要）；传 `index` 取单个文件的 diff |
-| `dsh_worker_inbox` | 查看运行中 worker 的待处理 inbox，撤回或修改尚未被取用的消息 |
+| `dsh_worker_inbox` | 查看运行中 worker 的待处理 inbox，撤回、修改或清空尚未被取用的消息 |
 | `dsh_worker_history` | 查询持久化的历史任务记录（支持过滤、分页与统计） |
 | `dsh_worker_worktree` | 列出仓库的 git worktree，或删除一个隔离派发创建的 worktree/分支 |
 | `dsh_worker_continue` | 在同一个会话里继续一个已结束的 worker |

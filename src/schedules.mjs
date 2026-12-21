@@ -84,12 +84,41 @@ export function createScheduleStore({ file, now = () => new Date().toISOString()
       const kind = validate(input);
       const existing = input.id ? state.schedules.find((s) => s.id === input.id) : undefined;
       const stamp = now();
+      const at = kind === 'once' ? new Date(input.at).toISOString() : null;
+      const intervalSeconds = kind === 'interval' ? Number(input.interval_seconds) : null;
+      const timingChanged = Boolean(existing) && (
+        existing.kind !== kind ||
+        (kind === 'once'
+          ? existing.at !== at
+          : Number(existing.interval_seconds) !== intervalSeconds)
+      );
+      // tick() records a once schedule as spent via runs > 0, and a run also
+      // disables it. A timing change to a one-shot (interval -> once, or a
+      // moved `at`) arms a genuinely new trigger, so clear that spent-run
+      // block; lastRunAt/lastJobId/lastStatus stay as history. Non-timing
+      // updates keep runs/nextRunAt untouched.
+      const rearmOnce = timingChanged && kind === 'once';
+      let nextRunAt;
+      if (!existing) {
+        nextRunAt = kind === 'once' ? at : null;
+      } else if (!timingChanged) {
+        nextRunAt = existing.nextRunAt ?? null;
+      } else if (kind === 'once') {
+        nextRunAt = at;
+      } else if (existing.lastRunAt) {
+        const lastRun = Date.parse(existing.lastRunAt);
+        nextRunAt = Number.isFinite(lastRun)
+          ? new Date(lastRun + intervalSeconds * 1000).toISOString()
+          : null;
+      } else {
+        nextRunAt = null;
+      }
       const record = {
         id: existing?.id ?? newId(),
         name: String(input.name).trim(),
         task: String(input.task),
         kind,
-        ...(kind === 'interval' ? { interval_seconds: Number(input.interval_seconds) } : { at: new Date(input.at).toISOString() }),
+        ...(kind === 'interval' ? { interval_seconds: intervalSeconds } : { at }),
         cwd: input.cwd ?? null,
         tier: input.tier ?? 'flash',
         effort: input.effort ?? null,
@@ -98,11 +127,11 @@ export function createScheduleStore({ file, now = () => new Date().toISOString()
         enabled: input.enabled !== false,
         createdAt: existing?.createdAt ?? stamp,
         updatedAt: stamp,
-        nextRunAt: existing?.nextRunAt ?? (kind === 'once' ? new Date(input.at).toISOString() : null),
+        nextRunAt,
         lastRunAt: existing?.lastRunAt ?? null,
         lastJobId: existing?.lastJobId ?? null,
         lastStatus: existing?.lastStatus ?? null,
-        runs: existing?.runs ?? 0,
+        runs: rearmOnce ? 0 : (existing?.runs ?? 0),
       };
       if (!existing && state.schedules.length >= maxSchedules) {
         throw new Error(`schedule limit reached (${maxSchedules})`);

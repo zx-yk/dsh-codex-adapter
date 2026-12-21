@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; เวอร์ชันปลั๊กอินปัจจุบัน: <code data-adapter-version>0.2.32</code> &middot; ทดสอบกับ DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; เวอร์ชันปลั๊กอินปัจจุบัน: <code data-adapter-version>0.2.33</code> &middot; ทดสอบกับ DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -328,7 +328,7 @@ node src/install/cli.mjs grok
 | `dsh_spawn_worker` | ส่งงานแบบ asynchronous คืน job id (สำหรับ fan-out แบบขนาน); เก็บผลลัพธ์ด้วย `dsh_worker_result` |
 | `dsh_worker_watch` | ติดตามเหตุการณ์สดของ job ที่กำลังรันด้วย cursor |
 | `dsh_worker_log` | อ่านบันทึกเหตุการณ์ step/tool/text/turn แบบมีขอบเขตของ job หนึ่ง |
-| `dsh_worker_message` | ส่ง steer/interrupt/queue ข้อความถึง worker ที่กำลังรัน (`steer`/`interrupt`/`queue`) พร้อม `client_message_id` แบบเลือกได้เพื่อกันซ้ำ |
+| `dsh_worker_message` | ส่ง steer/interrupt/queue ข้อความถึง worker ที่กำลังรัน (`steer`/`interrupt`/`queue`/`inject`) พร้อม `client_message_id` แบบเลือกได้เพื่อกันซ้ำ |
 | `dsh_worker_diff` | ดูว่า worker แก้ไฟล์ใด (สรุป `workspaceChanges` ต่อเทิร์น); ใส่ `index` เพื่อดู diff ของไฟล์เดียว |
 | `dsh_worker_inbox` | ตรวจสอบ inbox ที่รออยู่ของ worker ที่กำลังรัน; ถอนหรือแก้ไขข้อความที่ยังไม่ถูกหยิบ |
 | `dsh_worker_history` | ค้นหาประวัติ worker ที่บันทึกไว้พร้อมตัวกรอง การแบ่งหน้า และสถิติ |

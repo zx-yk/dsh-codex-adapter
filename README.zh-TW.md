@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> • 目前外掛程式版本: <code data-adapter-version>0.2.32</code> • 測試版本 DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> • 目前外掛程式版本: <code data-adapter-version>0.2.33</code> • 測試版本 DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -326,7 +326,7 @@ node src/install/cli.mjs grok
 | `dsh_spawn_worker` | 非同步工作分派，返回工作 id（用於平行分散）；用 `dsh_worker_result` 收集結果 |
 | `dsh_worker_watch` | 以 cursor 追蹤執行中工作的即時事件 |
 | `dsh_worker_log` | 讀取單一工作的有界 step/tool/text/turn 事件日誌 |
-| `dsh_worker_message` | 對執行中的 worker 送出 steer/interrupt/queue 訊息（`steer`/`interrupt`/`queue`），可選 `client_message_id` 去重 |
+| `dsh_worker_message` | 對執行中的 worker 送出 steer/interrupt/queue 訊息（`steer`/`interrupt`/`queue`/`inject`），可選 `client_message_id` 去重 |
 | `dsh_worker_diff` | 查看 worker 變更了哪些檔案（每輪 `workspaceChanges` 摘要）；傳 `index` 取得單一檔案 diff |
 | `dsh_worker_inbox` | 檢視執行中 worker 的待處理 inbox；撤回或編輯尚未被取用的訊息 |
 | `dsh_worker_history` | 查詢持久化的工作歷史（支援過濾、分頁與統計） |
