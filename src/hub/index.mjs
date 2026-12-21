@@ -417,7 +417,7 @@ export class WorkerRegistry {
       if (allowed.includes(wanted)) return wanted;
       // Fall back to the CLOSEST supported effort, not to the most expensive
       // one: effort:'off' must never silently become 'high'.
-      const order = ['off', 'minimal', 'low', 'medium', 'high', 'max'];
+      const order = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
       const target = order.indexOf(wanted);
       if (target < 0) return allowed[0];
       return [...allowed].sort((a, b) => {
@@ -508,12 +508,12 @@ export class WorkerRegistry {
     return { binding: bound, effort };
   }
 
-  async spawn({ task, tier = 'flash', effort = 'max', cwd, source = 'api', provider, model, preset, timeout_seconds, lease_seconds, allow_concurrent_cwd: allowConcurrentCwd = false, budget, idempotency_key: idempotencyKey, role: roleRaw, worktree }) {
+  async spawn({ task, tier = 'flash', effort = 'high', cwd, source = 'api', provider, model, preset, timeout_seconds, lease_seconds, allow_concurrent_cwd: allowConcurrentCwd = false, budget, idempotency_key: idempotencyKey, role: roleRaw, worktree }) {
     if (typeof task !== 'string' || task.trim() === '') {
       throw new Error('task must be a non-empty string');
     }
     if (!TIERS.includes(tier)) throw new Error(`unknown tier "${tier}"`);
-    if (!['off', 'high', 'max'].includes(effort)) throw new Error(`unknown effort "${effort}"`);
+    if (!['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) throw new Error(`unknown effort "${effort}"`);
     // Accept POSIX, Windows drive (D:\x, C:/x) and UNC (\\srv\share) roots.
     if (!isAbsoluteCwd(cwd)) throw new Error('cwd must be an absolute path');
     if (timeout_seconds !== undefined) {
@@ -573,6 +573,15 @@ export class WorkerRegistry {
     }
     const resolvedProvider = typeof provider === 'string' && provider.trim() !== '' ? provider.trim() : bound.provider;
     const resolvedModel = typeof model === 'string' && model.trim() !== '' ? model.trim() : bound.model;
+    if (pinned) {
+      const llm = this.ctx?.get?.('llm') ?? this.ctx?.llm;
+      if (llm && typeof llm.resolveModelInfo === 'function') {
+        const known = await this.effortForModel(llm, { provider: resolvedProvider, model: resolvedModel }, dispatchEffort);
+        if (known && !known.skip) {
+          dispatchEffort = known.supported.length === 0 ? undefined : known.effort;
+        }
+      }
+    }
     // One canonical form for the job, the advisory lock and the workspace
     // lookup: D:/x and D:\x must map to the same workspace on Windows.
     const cwdPath = canonicalCwd(cwd);

@@ -103,10 +103,15 @@ function writeAtomic(file, data) {
 }
 
 function readJson(file, fallback, strict = false) {
-  try { return JSON.parse(readFileSync(file, 'utf8')); }
+  try {
+    const raw = readFileSync(file, 'utf8');
+    if (raw.trim() === '') return fallback;
+    return JSON.parse(raw);
+  }
   catch (error) {
-    // A missing file is a fresh install. A file we cannot parse is NOT empty:
-    // silently returning {} and then writing would erase the user's settings.
+    // A missing or empty file is a fresh install. A non-empty file we cannot
+    // parse is NOT empty: silently returning {} and then writing would erase
+    // the user's settings.
     if (error?.code === 'ENOENT') return fallback;
     if (strict) throw new Error(`cannot parse ${file}: ${error?.message ?? error}`);
     return fallback;
@@ -191,7 +196,7 @@ function CONFIG_DIR_HOME() { return join(homedir(), '.config', 'dsh-adapter'); }
 
 export const GLOBAL_CONFIG_DEFAULTS = {
   default_tier: 'flash',
-  default_effort: 'max',
+  default_effort: 'high',
   // hub-only by default: the packaged plugin ships no SDK/runtime, so a
   // silent standalone fallback can only fail. Users who want it opt in.
   mode: 'hub',
@@ -270,7 +275,11 @@ export function projectSetting(key, value) {
 
 export function readGlobalConfig() {
   let parsed;
-  try { parsed = JSON.parse(readFileSync(GLOBAL_CONFIG_FILE, 'utf8')); }
+  try {
+    const raw = readFileSync(GLOBAL_CONFIG_FILE, 'utf8');
+    if (raw.trim() === '') return { ...GLOBAL_CONFIG_DEFAULTS };
+    parsed = JSON.parse(raw);
+  }
   catch (error) {
     if (error?.code !== 'ENOENT') {
       // Keep one copy of the broken file for recovery, then fall back to

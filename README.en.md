@@ -33,7 +33,7 @@
 </p>
 <p align="center"><sub>Settings &rarr; DSH Adapter &rarr; Integrations: one row per host, with a status dot and an inline result for every action.</sub></p>
 
-> Compatibility: tested against DSH `0.2.2-rc.5`. Older hosts keep ordinary dispatch but may not expose `agents.resume` / `agent.steer`, so `dsh_worker_continue` and `dsh_worker_message` fail closed. See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+> Compatibility: tested against DSH `0.3.0-rc.2`, supported for `0.2.2-rc.1` through `0.3.x` (`< 0.4.0`). Older hosts keep ordinary dispatch but may not expose `agents.resume` / `agent.steer`, so `dsh_worker_continue` and `dsh_worker_message` fail closed. See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 ## Worker sessions
 

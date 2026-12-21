@@ -2,9 +2,9 @@
 
 | DSH host | Status | Continue / message |
 | --- | --- | --- |
-| `0.2.2-rc.5` | tested | supported |
-| `0.2.2-rc.1` … current | supported | supported |
-| `0.2.2-rc.5` … newer | untested | expected; verify on the host |
+| `0.3.0-rc.2` | tested | supported |
+| `0.2.2-rc.1` … `0.3.x` (`< 0.4.0`) | supported | supported |
+| `>= 0.4.0` | untested | expected; verify on the host |
 | < `0.2.2-rc.1` | legacy | unavailable; ordinary dispatch still works |
 | unknown | unknown | fail closed only when the host API is missing |
 
@@ -18,9 +18,10 @@ The hub `/doctor` response includes:
 ```json
 {
   "host": {
-    "version": "0.2.2-rc.5",
-    "tested": "0.2.2-rc.5",
+    "version": "0.3.0-rc.2",
+    "tested": "0.3.0-rc.2",
     "minimum": "0.2.2-rc.1",
+    "max_exclusive": "0.4.0",
     "status": "supported",
     "continue_supported": true,
     "message_supported": true

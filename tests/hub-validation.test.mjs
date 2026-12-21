@@ -157,3 +157,19 @@ test('WorkerRegistry.spawn clamps a pro request to the configured flash route un
   // Let the deliberately unstubbed run() settle as a failed job.
   await job.promise.catch(() => {});
 });
+
+test('effortForModel clamps unsupported effort to closest supported level (including xhigh)', async () => {
+  const registry = Object.create(WorkerRegistry.prototype);
+  registry.upstreamCaps = async () => undefined;
+  const llm = {
+    resolveModelInfo: async (_p, m) => (
+      m === 'deepseek-v4-pro'
+        ? { reasoning: { defaultEffort: 'high', efforts: [{ id: 'high' }, { id: 'xhigh' }] } }
+        : { reasoning: { defaultEffort: 'high', efforts: [{ id: 'high' }] } }
+    ),
+  };
+  const proClamped = await registry.effortForModel(llm, { provider: 'custom-provider', model: 'deepseek-v4-pro' }, 'max');
+  assert.equal(proClamped.effort, 'xhigh');
+  const singleClamped = await registry.effortForModel(llm, { provider: 'custom-provider', model: 'single-effort-model' }, 'max');
+  assert.equal(singleClamped.effort, 'high');
+});

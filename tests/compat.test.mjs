@@ -52,3 +52,23 @@ test('a webServer host IP is never reported as a host version', () => {
   const ctx = { get: (k) => (k === 'webServer' ? { host: '127.0.0.1' } : undefined) };
   assert.equal(hostVersionFromContext(ctx), null);
 });
+
+test('all 0.3.x releases are supported and 0.4.0+ is untested', () => {
+  for (const version of ['0.3.0', '0.3.1', '0.3.9']) {
+    const c = hostCompatibility(version);
+    assert.equal(c.status, 'supported', version);
+    assert.equal(c.max_exclusive, '0.4.0');
+  }
+  for (const version of ['0.4.0-rc.1', '0.4.0']) {
+    assert.equal(hostCompatibility(version).status, 'untested', version);
+  }
+});
+
+test('hostVersionFromContext tolerates Cordis strict-inject getters that throw', () => {
+  const strictCtx = {
+    get version() { throw new Error('cannot get property "version" without inject'); },
+    get app() { throw new Error('cannot get property "app" without inject'); },
+    get: () => undefined,
+  };
+  assert.equal(hostVersionFromContext(strictCtx), process.env.DSH_VERSION?.trim() || null);
+});

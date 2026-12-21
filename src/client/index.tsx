@@ -1415,7 +1415,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
               options={[{ value: 'flash', label: copy.tierFlash }, { value: 'pro', label: copy.tierPro }]} /></label>
           <label style={S.field}><span style={S.fieldLabel}>{copy.effort}</span>
             <CustomSelect value={config.default_effort} onChange={(v) => field('default_effort', v)}
-              options={[{ value: 'off' }, { value: 'high' }, { value: 'max' }]} /></label>
+              options={(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const).map((v) => ({ value: v }))} /></label>
           <label style={S.field}><span style={S.fieldLabel}>{copy.tierPolicy}</span>
             <CustomSelect value={config.tier_policy} onChange={(v) => field('tier_policy', v)}
               options={(['auto', 'flash-only', 'pro-only'] as const).map((p) => ({ value: p, label: copy.tierPolicyDesc[p] }))} /></label>

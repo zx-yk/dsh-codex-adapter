@@ -163,7 +163,7 @@ export async function startJob({ task, tier = 'flash', effort = 'max', cwd, maxT
   // rather than dispatching to "". See tier-binding.mjs and issue #10.
   const dispatchProvider = typeof provider === 'string' && provider.trim() !== '' ? provider.trim() : 'deepseek-official';
   const dispatchModel = typeof model === 'string' && model.trim() !== '' ? model.trim() : tierInfo.model;
-  if (!['off', 'high', 'max'].includes(effort)) throw new Error(`unknown effort "${effort}" (expected: off, high, max)`);
+  if (!['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) throw new Error(`unknown effort "${effort}" (expected: off, minimal, low, medium, high, xhigh, max)`);
 
   const workspace = resolve(cwd ?? process.cwd());
   const id = `job-${nextId++}-${process.pid.toString(36)}-${Date.now().toString(36)}`;
