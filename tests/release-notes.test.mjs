@@ -16,6 +16,7 @@ test('release notes exist for v0.2.30 and stay free of personal details', () => 
   for (const file of files) {
     const text = readFileSync(join(DIR, file), 'utf8');
     assert.ok(text.trim().length > 0, file + ' is empty');
+    assert.match(text, /[\u4e00-\u9fff]/, file + ' must be written in Chinese');
     assert.doesNotMatch(text, /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/, file + ' contains an email address');
     assert.doesNotMatch(text, /^\s*(author|maintainer|co-authored-by)\s*:/im, file + ' contains an author line');
     assert.doesNotMatch(text, /\b[A-Za-z]:\\|\/Users\/|\/home\//, file + ' contains a machine-specific path');

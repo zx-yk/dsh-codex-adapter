@@ -39,12 +39,12 @@ The `github-release` workflow and `npm run github:releases` publish that file
 as the GitHub Release body when it exists, and fall back to the commit list
 otherwise.
 
-Write the notes for users:
+Write the notes in Chinese for users:
 
 - Describe functional changes only: new features, behavior changes, fixes.
 - Do not mention any personal information: names, email addresses, handles,
   machine-specific paths or local environment details.
-- Keep the `**Full Changelog**` comparison link at the end.
+- Keep the changelog comparison link at the end.
 
 `tests/release-notes.test.mjs` rejects notes containing an email address, an
 author line, or a machine-specific path.
