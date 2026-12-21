@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Geçerli eklenti sürümü: <code data-adapter-version>0.2.31</code> &middot; DSH <code>0.2.2-rc.1+</code> ile test edildi</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Geçerli eklenti sürümü: <code data-adapter-version>0.2.32</code> &middot; DSH <code>0.2.2-rc.1+</code> ile test edildi</sub>
 </p>
 
 <p align="center">
@@ -215,7 +215,7 @@ Genel varsayılanları yalnızca geçerli oturum için geçersiz kılar ve promp
 
 | Komut | Ne yapar |
 |---|---|
-| `/dsh-adapter:config` | Oturumun varsayılanlarını göster ya da ayarla: `tier=flash\|pro`, `effort=off\|high\|max`, `mode=auto\|hub\|standalone`, `timeout=<saniye>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
+| `/dsh-adapter:config` | Oturumun varsayılanlarını göster ya da ayarla: `tier=flash\|pro`, `effort=off\|minimal\|low\|medium\|high\|xhigh\|max`, `mode=auto\|hub\|standalone`, `timeout=<saniye>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
 
 | `/dsh-adapter:on` · `/dsh-adapter:off` | Bu oturumda dağıtımı aç ya da kapat (kapalı sert bir anahtardır: araç reddeder) |
 | `/dsh-adapter:status` | Worker işlerinin canlı durumu: tier, ilerleme, token, geçerli araç |
@@ -257,7 +257,7 @@ Codex için üç prompt kurulur:
 
 | Komut | Ne yapar |
 |---|---|
-| `/dsh-config` | Oturumun varsayılanlarını göster ya da ayarla: `tier=flash\|pro`, `effort=off\|high\|max`, `mode=auto\|hub\|standalone`, `timeout=<saniye>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
+| `/dsh-config` | Oturumun varsayılanlarını göster ya da ayarla: `tier=flash\|pro`, `effort=off\|minimal\|low\|medium\|high\|xhigh\|max`, `mode=auto\|hub\|standalone`, `timeout=<saniye>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
 
 | `/dsh-status` | Worker işlerinin canlı durumu: tier, ilerleme, token, geçerli araç |
 | `/dsh-playbook` | Gönderim en iyi uygulamaları: flash ve pro seçimi, kendi kendine yeten brifingler, paralellik, sonuçları doğrulama, koruma korkulukları |
@@ -324,7 +324,7 @@ Kaldırma: `node src/install/cli.mjs uninstall-grok`
 
 | Araç | Açıklama |
 |---|---|
-| `dsh_run_worker` | Bloklayan görev gönderimi (`tier`: flash/pro, `effort`: off/high/max, `cwd`, `worker`), sonucu bekler |
+| `dsh_run_worker` | Bloklayan görev gönderimi (`tier`: flash/pro, `effort`: off/minimal/low/medium/high/xhigh/max, `cwd`, `worker`), sonucu bekler |
 | `dsh_spawn_worker` | Eşzamansız görev gönderimi, iş kimliği döndürür (paralel fan-out için); sonuçları `dsh_worker_result` ile toplayın |
 | `dsh_worker_watch` | Çalışan bir işin canlı olaylarını imleçle izle |
 | `dsh_worker_log` | Bir işin sınırlı step/tool/text/turn olay günlüğünü oku |

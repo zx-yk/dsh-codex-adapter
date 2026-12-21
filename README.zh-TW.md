@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> • 目前外掛程式版本: <code data-adapter-version>0.2.31</code> • 測試版本 DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> • 目前外掛程式版本: <code data-adapter-version>0.2.32</code> • 測試版本 DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -215,7 +215,7 @@ node src/install/cli.mjs uninstall-claude
 
 | 命令 | 作用 |
 |---|---|
-| `/dsh-adapter:config` | 檢視或設定本階段預設值：`tier=flash\|pro`、`effort=off\|high\|max`、`mode=auto\|hub\|standalone`、`timeout=<秒>`、`policy=auto\|flash-only\|pro-only`、`escalate=true\|false`、`origin_depth_limit=<1-32>`、`preset_flash/preset_pro=<preset id|default>`、`reset` |
+| `/dsh-adapter:config` | 檢視或設定本階段預設值：`tier=flash\|pro`、`effort=off\|minimal\|low\|medium\|high\|xhigh\|max`、`mode=auto\|hub\|standalone`、`timeout=<秒>`、`policy=auto\|flash-only\|pro-only`、`escalate=true\|false`、`origin_depth_limit=<1-32>`、`preset_flash/preset_pro=<preset id|default>`、`reset` |
 | `/dsh-adapter:on` · `/dsh-adapter:off` | 開關本階段的分派（關閉是硬開關，工具層直接拒絕） |
 | `/dsh-adapter:status` | worker 任務即時狀態：tier、進度、tokens、目前工具 |
 | `/dsh-adapter:playbook` | 分派最佳實踐：flash vs pro 選擇、自包含任務簡報、平行、結果驗證、護欄 |
@@ -256,7 +256,7 @@ Codex 端裝的是三條 prompt：
 
 | 命令 | 作用 |
 |---|---|
-| `/dsh-config` | 檢視或設定本階段預設值：`tier=flash\|pro`、`effort=off\|high\|max`、`mode=auto\|hub\|standalone`、`timeout=<秒>`、`policy=auto\|flash-only\|pro-only`、`escalate=true\|false`、`origin_depth_limit=<1-32>`、`preset_flash/preset_pro=<preset id|default>`、`reset` |
+| `/dsh-config` | 檢視或設定本階段預設值：`tier=flash\|pro`、`effort=off\|minimal\|low\|medium\|high\|xhigh\|max`、`mode=auto\|hub\|standalone`、`timeout=<秒>`、`policy=auto\|flash-only\|pro-only`、`escalate=true\|false`、`origin_depth_limit=<1-32>`、`preset_flash/preset_pro=<preset id|default>`、`reset` |
 | `/dsh-status` | worker 任務即時狀態：tier、進度、tokens、目前工具 |
 | `/dsh-playbook` | 分派最佳實踐：flash vs pro 選擇、自包含任務簡報、平行、結果驗證、護欄 |
 
@@ -322,7 +322,7 @@ node src/install/cli.mjs grok
 
 | 工具 | 說明 |
 |---|---|
-| `dsh_run_worker` | 同步工作分派（`tier`: flash/pro，`effort`: off/high/max，`cwd`，`worker`），等待結果 |
+| `dsh_run_worker` | 同步工作分派（`tier`: flash/pro，`effort`: off/minimal/low/medium/high/xhigh/max，`cwd`，`worker`），等待結果 |
 | `dsh_spawn_worker` | 非同步工作分派，返回工作 id（用於平行分散）；用 `dsh_worker_result` 收集結果 |
 | `dsh_worker_watch` | 以 cursor 追蹤執行中工作的即時事件 |
 | `dsh_worker_log` | 讀取單一工作的有界 step/tool/text/turn 事件日誌 |

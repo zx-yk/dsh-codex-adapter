@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; เวอร์ชันปลั๊กอินปัจจุบัน: <code data-adapter-version>0.2.31</code> &middot; ทดสอบกับ DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; เวอร์ชันปลั๊กอินปัจจุบัน: <code data-adapter-version>0.2.32</code> &middot; ทดสอบกับ DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -215,7 +215,7 @@ node src/install/cli.mjs uninstall-claude
 
 | คำสั่ง | ทำอะไร |
 |---|---|
-| `/dsh-adapter:config` | ดูหรือตั้งค่าเริ่มต้นของเซสชัน: `tier=flash\|pro`, `effort=off\|high\|max`, `mode=auto\|hub\|standalone`, `timeout=<วินาที>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
+| `/dsh-adapter:config` | ดูหรือตั้งค่าเริ่มต้นของเซสชัน: `tier=flash\|pro`, `effort=off\|minimal\|low\|medium\|high\|xhigh\|max`, `mode=auto\|hub\|standalone`, `timeout=<วินาที>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
 
 | `/dsh-adapter:on` · `/dsh-adapter:off` | เปิดหรือปิดการ dispatch ของเซสชันนี้ (ปิดคือสวิตช์แข็ง เครื่องมือจะปฏิเสธ) |
 | `/dsh-adapter:status` | สถานะสดของงาน worker: tier ความคืบหน้า tokens และเครื่องมือปัจจุบัน |
@@ -257,7 +257,7 @@ cp codex/agents/*.toml ~/.codex/agents/    # global or project-level .codex/agen
 
 | คำสั่ง | ทำอะไร |
 |---|---|
-| `/dsh-config` | ดูหรือตั้งค่าเริ่มต้นของเซสชัน: `tier=flash\|pro`, `effort=off\|high\|max`, `mode=auto\|hub\|standalone`, `timeout=<วินาที>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
+| `/dsh-config` | ดูหรือตั้งค่าเริ่มต้นของเซสชัน: `tier=flash\|pro`, `effort=off\|minimal\|low\|medium\|high\|xhigh\|max`, `mode=auto\|hub\|standalone`, `timeout=<วินาที>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
 
 | `/dsh-status` | สถานะสดของงาน worker: tier ความคืบหน้า tokens และเครื่องมือปัจจุบัน |
 | `/dsh-playbook` | แนวปฏิบัติที่ดีที่สุดในการ dispatch: การเลือก flash vs pro, บรีฟที่ครบถ้วนในตัวเอง, การทำงานแบบขนาน, การตรวจสอบผลลัพธ์, ราวกันตก |
@@ -324,7 +324,7 @@ node src/install/cli.mjs grok
 
 | เครื่องมือ | คำอธิบาย |
 |---|---|
-| `dsh_run_worker` | ส่งงานแบบ blocking (`tier`: flash/pro, `effort`: off/high/max, `cwd`, `worker`) และรอผลลัพธ์ |
+| `dsh_run_worker` | ส่งงานแบบ blocking (`tier`: flash/pro, `effort`: off/minimal/low/medium/high/xhigh/max, `cwd`, `worker`) และรอผลลัพธ์ |
 | `dsh_spawn_worker` | ส่งงานแบบ asynchronous คืน job id (สำหรับ fan-out แบบขนาน); เก็บผลลัพธ์ด้วย `dsh_worker_result` |
 | `dsh_worker_watch` | ติดตามเหตุการณ์สดของ job ที่กำลังรันด้วย cursor |
 | `dsh_worker_log` | อ่านบันทึกเหตุการณ์ step/tool/text/turn แบบมีขอบเขตของ job หนึ่ง |

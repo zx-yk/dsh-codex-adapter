@@ -33,7 +33,7 @@ export const WORKER_PROFILES = {
     // default as "CLI default" instead of guessing.
     model: null,
     // null = CLI default effort. When the CALLER explicitly passes effort=
-    // (off|high|max), it maps to agy's native low|medium|high; other effort
+    // (off|minimal|low|medium|high|xhigh|max), it maps to agy's native low|medium|high; other effort
     // levels use the CLI default.
     effort: null,
     effortMap: { off: 'low', high: 'medium', max: 'high' },

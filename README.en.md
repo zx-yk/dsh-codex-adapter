@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code data-adapter-version>0.2.31</code> &middot; Requires DSH <code>0.2.2-rc.1+</code> running (hub mode)</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code data-adapter-version>0.2.32</code> &middot; Requires DSH <code>0.2.2-rc.1+</code> running (hub mode)</sub>
 </p>
 
 <p align="center">
@@ -219,7 +219,7 @@ npm run caps:sync -- --provider <id> --write   # write them into the DSH profile
 |---|---|---|
 | `mode` | `hub` | `hub` requires DSH; `auto` falls back to standalone; `standalone` never uses the hub |
 | `default_tier` | `flash` | Tier used when a dispatch does not name one |
-| `default_effort` | `high` | `off` / `high` / `max` |
+| `default_effort` | `high` | `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` |
 | `default_timeout_seconds` | `1800` | Per-task cap (enforced by the hub) |
 | `stall_timeout_seconds` | `600` | Fail a hub job that emits no session event for this long |
 | `tier_policy` | `auto` | `flash-only` / `pro-only` clamp every dispatch |

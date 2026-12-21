@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Rilis plugin saat ini: <code data-adapter-version>0.2.31</code> &middot; Diuji dengan DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Rilis plugin saat ini: <code data-adapter-version>0.2.32</code> &middot; Diuji dengan DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -215,7 +215,7 @@ Hanya menimpa nilai default global untuk sesi saat ini, dan ditegakkan di lapisa
 
 | Perintah | Fungsinya |
 |---|---|
-| `/dsh-adapter:config` | Tampilkan atau setel default sesi: `tier=flash\|pro`, `effort=off\|high\|max`, `mode=auto\|hub\|standalone`, `timeout=<detik>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
+| `/dsh-adapter:config` | Tampilkan atau setel default sesi: `tier=flash\|pro`, `effort=off\|minimal\|low\|medium\|high\|xhigh\|max`, `mode=auto\|hub\|standalone`, `timeout=<detik>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
 
 | `/dsh-adapter:on` · `/dsh-adapter:off` | Nyalakan atau matikan dispatch untuk sesi ini (mati adalah saklar keras: tool menolak) |
 | `/dsh-adapter:status` | Status langsung job worker: tier, progres, token, tool saat ini |
@@ -257,7 +257,7 @@ Untuk Codex dipasang tiga prompt:
 
 | Perintah | Fungsinya |
 |---|---|
-| `/dsh-config` | Tampilkan atau setel default sesi: `tier=flash\|pro`, `effort=off\|high\|max`, `mode=auto\|hub\|standalone`, `timeout=<detik>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
+| `/dsh-config` | Tampilkan atau setel default sesi: `tier=flash\|pro`, `effort=off\|minimal\|low\|medium\|high\|xhigh\|max`, `mode=auto\|hub\|standalone`, `timeout=<detik>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
 
 | `/dsh-status` | Status langsung job worker: tier, progres, token, tool saat ini |
 | `/dsh-playbook` | Praktik terbaik dispatch: memilih flash vs pro, brief yang mandiri, paralelisme, memverifikasi hasil, pagar pembatas |
@@ -324,7 +324,7 @@ Uninstall: `node src/install/cli.mjs uninstall-grok`
 
 | Tool | Deskripsi |
 |---|---|
-| `dsh_run_worker` | Dispatch tugas blocking (`tier`: flash/pro, `effort`: off/high/max, `cwd`, `worker`), menunggu hasil |
+| `dsh_run_worker` | Dispatch tugas blocking (`tier`: flash/pro, `effort`: off/minimal/low/medium/high/xhigh/max, `cwd`, `worker`), menunggu hasil |
 | `dsh_spawn_worker` | Dispatch asinkron, mengembalikan job id (untuk fan-out paralel); kumpulkan hasil dengan `dsh_worker_result` |
 | `dsh_worker_watch` | Ikuti peristiwa langsung job yang berjalan dengan kursor |
 | `dsh_worker_log` | Baca log peristiwa step/tool/text/turn yang dibatasi untuk satu job |

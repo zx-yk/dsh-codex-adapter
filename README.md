@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.31</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.32</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
 </p>
 
 <p align="center">
@@ -223,7 +223,7 @@ npm run caps:sync -- --provider <id> --write   # 写入 DSH profile
 |---|---|---|
 | `mode` | `hub` | `hub` 要求 DSH；`auto` 可回落独立进程；`standalone` 永不使用 hub |
 | `default_tier` | `flash` | 未指定档位时使用 |
-| `default_effort` | `high` | `off` / `high` / `max` |
+| `default_effort` | `high` | `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` |
 | `default_timeout_seconds` | `1800` | 单任务上限（由 hub 强制执行） |
 | `stall_timeout_seconds` | `600` | hub 任务超过该时长没有任何会话事件即判失败 |
 | `tier_policy` | `auto` | `flash-only` / `pro-only` 强制约束所有派发 |

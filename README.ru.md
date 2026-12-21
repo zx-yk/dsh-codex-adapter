@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Текущий релиз плагина: <code data-adapter-version>0.2.31</code> &middot; Проверено с DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Текущий релиз плагина: <code data-adapter-version>0.2.32</code> &middot; Проверено с DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -215,7 +215,7 @@ node src/install/cli.mjs uninstall-claude
 
 | Команда | Что делает |
 |---|---|
-| `/dsh-adapter:config` | Показать или задать значения по умолчанию для сессии: `tier=flash\|pro`, `effort=off\|high\|max`, `mode=auto\|hub\|standalone`, `timeout=<секунды>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
+| `/dsh-adapter:config` | Показать или задать значения по умолчанию для сессии: `tier=flash\|pro`, `effort=off\|minimal\|low\|medium\|high\|xhigh\|max`, `mode=auto\|hub\|standalone`, `timeout=<секунды>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
 
 | `/dsh-adapter:on` · `/dsh-adapter:off` | Включить или выключить диспетчеризацию в этой сессии (выключено — жёсткий запрет: инструмент отказывает) |
 | `/dsh-adapter:status` | Статус worker-задач в реальном времени: tier, прогресс, токены, текущий инструмент |
@@ -257,7 +257,7 @@ cp codex/agents/*.toml ~/.codex/agents/    # global or project-level .codex/agen
 
 | Команда | Что делает |
 |---|---|
-| `/dsh-config` | Показать или задать значения по умолчанию для сессии: `tier=flash\|pro`, `effort=off\|high\|max`, `mode=auto\|hub\|standalone`, `timeout=<секунды>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
+| `/dsh-config` | Показать или задать значения по умолчанию для сессии: `tier=flash\|pro`, `effort=off\|minimal\|low\|medium\|high\|xhigh\|max`, `mode=auto\|hub\|standalone`, `timeout=<секунды>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
 
 | `/dsh-status` | Статус worker-задач в реальном времени: tier, прогресс, токены, текущий инструмент |
 | `/dsh-playbook` | Лучшие практики диспетчеризации: выбор flash или pro, самодостаточные задания, параллелизм, проверка результатов, ограждения |
@@ -324,7 +324,7 @@ node src/install/cli.mjs grok
 
 | Инструмент | Описание |
 |---|---|
-| `dsh_run_worker` | Блокирующая отправка задачи (`tier`: flash/pro, `effort`: off/high/max, `cwd`, `worker`), ожидает результат |
+| `dsh_run_worker` | Блокирующая отправка задачи (`tier`: flash/pro, `effort`: off/minimal/low/medium/high/xhigh/max, `cwd`, `worker`), ожидает результат |
 | `dsh_spawn_worker` | Асинхронная отправка задачи, возвращает id задания (для параллельного веера); результаты собираются с помощью `dsh_worker_result` |
 | `dsh_worker_watch` | Отслеживать живые события выполняющегося задания по курсору |
 | `dsh_worker_log` | Читать ограниченный журнал событий step/tool/text/turn одного задания |

@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 現行プラグインリリース: <code data-adapter-version>0.2.31</code> &middot; 動作確認済み DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 現行プラグインリリース: <code data-adapter-version>0.2.32</code> &middot; 動作確認済み DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -215,7 +215,7 @@ node src/install/cli.mjs uninstall-claude
 
 | コマンド | 動作 |
 |---|---|
-| `/dsh-adapter:config` | このセッションの既定値を表示・設定: `tier=flash\|pro`、`effort=off\|high\|max`、`mode=auto\|hub\|standalone`、`timeout=<秒>`、`policy=auto\|flash-only\|pro-only`、`escalate=true\|false`、`origin_depth_limit=<1-32>`、`preset_flash/preset_pro=<preset id|default>`、`reset` |
+| `/dsh-adapter:config` | このセッションの既定値を表示・設定: `tier=flash\|pro`、`effort=off\|minimal\|low\|medium\|high\|xhigh\|max`、`mode=auto\|hub\|standalone`、`timeout=<秒>`、`policy=auto\|flash-only\|pro-only`、`escalate=true\|false`、`origin_depth_limit=<1-32>`、`preset_flash/preset_pro=<preset id|default>`、`reset` |
 | `/dsh-adapter:on` · `/dsh-adapter:off` | このセッションのディスパッチを有効／無効にする（無効はハードスイッチでツールが拒否） |
 | `/dsh-adapter:status` | worker ジョブの実況: tier、進捗、トークン、実行中のツール |
 | `/dsh-adapter:playbook` | ディスパッチのベストプラクティス: flash と pro の選び方、自己完結型のブリーフ、並列実行、結果の検証、ガードレール |
@@ -256,7 +256,7 @@ Codex 側には 3 つのプロンプトが入ります:
 
 | コマンド | 動作 |
 |---|---|
-| `/dsh-config` | このセッションの既定値を表示・設定: `tier=flash\|pro`、`effort=off\|high\|max`、`mode=auto\|hub\|standalone`、`timeout=<秒>`、`policy=auto\|flash-only\|pro-only`、`escalate=true\|false`、`origin_depth_limit=<1-32>`、`preset_flash/preset_pro=<preset id|default>`、`reset` |
+| `/dsh-config` | このセッションの既定値を表示・設定: `tier=flash\|pro`、`effort=off\|minimal\|low\|medium\|high\|xhigh\|max`、`mode=auto\|hub\|standalone`、`timeout=<秒>`、`policy=auto\|flash-only\|pro-only`、`escalate=true\|false`、`origin_depth_limit=<1-32>`、`preset_flash/preset_pro=<preset id|default>`、`reset` |
 | `/dsh-status` | worker ジョブの実況: tier、進捗、トークン、実行中のツール |
 | `/dsh-playbook` | ディスパッチのベストプラクティス: flash と pro の選び方、自己完結型のブリーフ、並列実行、結果の検証、ガードレール |
 
@@ -322,7 +322,7 @@ node src/install/cli.mjs grok
 
 | ツール | 説明 |
 |---|---|
-| `dsh_run_worker` | ブロッキングタスクディスパッチ (`tier`: flash/pro、`effort`: off/high/max、`cwd`、`worker`)。結果を待機します |
+| `dsh_run_worker` | ブロッキングタスクディスパッチ (`tier`: flash/pro、`effort`: off/minimal/low/medium/high/xhigh/max、`cwd`、`worker`)。結果を待機します |
 | `dsh_spawn_worker` | 非同期ディスパッチ。ジョブ id を返します (並列 fan-out 用)。結果は `dsh_worker_result` で収集します |
 | `dsh_worker_watch` | 実行中のジョブのライブイベントをカーソルで追跡 |
 | `dsh_worker_log` | 1 ジョブの有界な step/tool/text/turn イベントログを読む |

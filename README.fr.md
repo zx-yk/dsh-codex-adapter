@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Version actuelle du plugin : <code data-adapter-version>0.2.31</code> &middot; Testé avec DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Version actuelle du plugin : <code data-adapter-version>0.2.32</code> &middot; Testé avec DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -215,7 +215,7 @@ Elles ne remplacent les valeurs globales que pour la session courante, et sont a
 
 | Commande | Effet |
 |---|---|
-| `/dsh-adapter:config` | Afficher ou définir les valeurs par défaut de la session : `tier=flash\|pro`, `effort=off\|high\|max`, `mode=auto\|hub\|standalone`, `timeout=<secondes>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
+| `/dsh-adapter:config` | Afficher ou définir les valeurs par défaut de la session : `tier=flash\|pro`, `effort=off\|minimal\|low\|medium\|high\|xhigh\|max`, `mode=auto\|hub\|standalone`, `timeout=<secondes>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
 
 | `/dsh-adapter:on` · `/dsh-adapter:off` | Activer ou désactiver la répartition pour cette session (désactivé = interrupteur strict, l'outil refuse) |
 | `/dsh-adapter:status` | État en direct des jobs worker : tier, progression, tokens, outil courant |
@@ -257,7 +257,7 @@ Trois prompts sont installés pour Codex :
 
 | Commande | Effet |
 |---|---|
-| `/dsh-config` | Afficher ou définir les valeurs par défaut de la session : `tier=flash\|pro`, `effort=off\|high\|max`, `mode=auto\|hub\|standalone`, `timeout=<secondes>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
+| `/dsh-config` | Afficher ou définir les valeurs par défaut de la session : `tier=flash\|pro`, `effort=off\|minimal\|low\|medium\|high\|xhigh\|max`, `mode=auto\|hub\|standalone`, `timeout=<secondes>`, `policy=auto\|flash-only\|pro-only`, `escalate=true\|false`, `origin_depth_limit=<1-32>`, `preset_flash/preset_pro=<preset id|default>`, `reset` |
 
 | `/dsh-status` | État en direct des jobs worker : tier, progression, tokens, outil courant |
 | `/dsh-playbook` | Bonnes pratiques d'envoi : choisir flash ou pro, briefs autonomes, parallélisme, vérification des résultats, garde-fous |
@@ -324,7 +324,7 @@ Désinstallation : `node src/install/cli.mjs uninstall-grok`
 
 | Outil | Description |
 |---|---|
-| `dsh_run_worker` | Envoi de tâche bloquant (`tier` : flash/pro, `effort` : off/high/max, `cwd`, `worker`), attend le résultat |
+| `dsh_run_worker` | Envoi de tâche bloquant (`tier` : flash/pro, `effort` : off/minimal/low/medium/high/xhigh/max, `cwd`, `worker`), attend le résultat |
 | `dsh_spawn_worker` | Envoi asynchrone, renvoie un identifiant de job (pour le fan-out parallèle) ; récupérez les résultats avec `dsh_worker_result` |
 | `dsh_worker_watch` | Suivre les événements en direct d'un job en cours avec un curseur |
 | `dsh_worker_log` | Lire le journal borné des événements step/tool/text/turn d'un job |
