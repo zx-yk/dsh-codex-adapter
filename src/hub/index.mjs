@@ -2215,7 +2215,9 @@ export async function apply(ctx) {
         if (rejection !== undefined) return sendJson(res, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' });
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST only' }, { allow: 'POST' });
         try {
-          const { target, statusline } = await readBody(req);
+          const body = await readBody(req);
+          adoptLang(body?.lang);
+          const { target, statusline } = body;
           // Cache-busted import: the installer must always run the code
           // currently on disk, not whatever this process first loaded —
           // a stale cached copy once re-broke user settings after a fix.

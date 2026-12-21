@@ -1,6 +1,6 @@
 {
   "name": "@zoraxylia/dsh-codex-adapter",
-  "version": "0.2.30",
+  "version": "0.2.31",
   "type": "module",
   "main": "./src/hub/index.mjs",
   "description": "Dispatch tasks from Claude Code / Codex to DSH agents as native subagents with live progress; configure dispatch defaults, execution mode, and vision / image-generation access, installed into the host in one click.",
@@ -15,6 +15,9 @@
       ],
       "platform": "web"
     }
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.4.0-0 || >=0.3.0-rc.1 <0.4.0-0"
   },
   "scripts": {
     "mcp": "node src/server.mjs",

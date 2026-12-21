@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setLang } from '../src/i18n.mjs';
 
 const PY_PARSE = 'import sys, json, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read())))';
 // `python3` on Windows is often a .cmd shim that spawnSync cannot start
@@ -80,6 +81,17 @@ test('installed Codex roles inherit the dispatcher model and select their DSH ti
     assert.ok(parsed.value.developer_instructions.includes(`tier "${tier}"`), f);
     assert.match(parsed.value.mcp_servers['dsh-adapter'].args[0], /server\.mjs$/);
     assert.doesNotMatch(parsed.value.mcp_servers['dsh-adapter'].args[0], /[\\/]Users[\\/]fini|[\\/]home[\\/]fini/);
+  }
+});
+
+test('Codex install returns a localized restart notice', () => {
+  setLang('zh');
+  try {
+    const result = install.installCodex({ home });
+    assert.equal(result.notice, '本地文件已更新，需要重启 Codex');
+    assert.ok(result.actions.includes('本地文件已更新，需要重启 Codex'));
+  } finally {
+    setLang('en');
   }
 });
 

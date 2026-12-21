@@ -7,6 +7,7 @@ import { dirname, join, resolve, relative, delimiter, isAbsolute } from 'node:pa
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
+import { tr } from '../i18n.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MARKETPLACE_NAME = 'dsh-adapter';
@@ -693,13 +694,14 @@ export function removeCodexMcp(text) {
 
 export function installCodex({ home = homedir(), scope, globalMcp = true } = {}) {
   const actions = [];
+  const notice = tr('本地文件已更新，需要重启 Codex', 'Local files updated — restart Codex to apply');
   const agentsDir = scope === 'project' ? join(process.cwd(), '.codex', 'agents') : join(codexDir(home), 'agents');
   mkdirSync(agentsDir, { recursive: true });
   const srcDir = join(ROOT, 'codex', 'agents');
   for (const f of readdirSync(srcDir).filter((f) => f.endsWith('.toml'))) {
     const dest = join(agentsDir, f);
     const bak = backup(dest);
-    if (bak) actions.push(`backup: ${bak}`);
+    if (bak) actions.push(tr(`备份: ${bak}`, `backup: ${bak}`));
     const launcher = resolveNodeLauncher();
     let rendered = readFileSync(join(srcDir, f), 'utf8')
       .replace(/command = "node"/, () => `command = ${tomlString(launcher.command)}`)
@@ -708,14 +710,14 @@ export function installCodex({ home = homedir(), scope, globalMcp = true } = {})
       rendered += '\n[mcp_servers.dsh-adapter.env]\n' + Object.entries(launcher.env).map(([k, v]) => `${k} = ${tomlString(v)}`).join('\n') + '\n';
     }
     writeAtomic(dest, rendered);
-    actions.push(`role: ${dest}`);
+    actions.push(tr(`角色: ${dest}`, `role: ${dest}`));
   }
   const promptsDir = scope === 'project' ? join(process.cwd(), '.codex', 'prompts') : join(codexDir(home), 'prompts');
   mkdirSync(promptsDir, { recursive: true });
   const promptsSrc = join(ROOT, 'codex', 'prompts');
   for (const f of readdirSync(promptsSrc).filter((f) => f.endsWith('.md'))) {
     writeAtomic(join(promptsDir, f), readFileSync(join(promptsSrc, f), 'utf8'));
-    actions.push(`prompt: ${join(promptsDir, f)}`);
+    actions.push(tr(`提示词: ${join(promptsDir, f)}`, `prompt: ${join(promptsDir, f)}`));
   }
   // The desktop client has no subagent spawn UI; a global MCP entry lets any
   // session call dsh_run_worker directly. Agent roles above stay for the CLI.
@@ -726,28 +728,28 @@ export function installCodex({ home = homedir(), scope, globalMcp = true } = {})
     if (!globalMcp) {
       if (hasTomlTable(before, 'mcp_servers.dsh-adapter')) {
         const bak = backup(configFile);
-        if (bak) actions.push(`backup: ${bak}`);
+        if (bak) actions.push(tr(`备份: ${bak}`, `backup: ${bak}`));
         writeAtomic(configFile, removeCodexMcp(before));
-        actions.push('mcp: global registration disabled — entry removed');
+        actions.push(tr('MCP: 已关闭全局注册 — 条目已移除', 'mcp: global registration disabled — entry removed'));
       } else {
-        actions.push('mcp: global registration disabled');
+        actions.push(tr('MCP: 已关闭全局注册', 'mcp: global registration disabled'));
       }
-      return { ok: true, actions };
+      return { ok: true, actions: [...actions, notice], notice };
     }
     const bak = backup(configFile);
-    if (bak) actions.push(`backup: ${bak}`);
+    if (bak) actions.push(tr(`备份: ${bak}`, `backup: ${bak}`));
     const launcher = resolveNodeLauncher();
     const next = upsertCodexMcp(before, join(ROOT, 'lib', 'server.mjs'), launcher);
     if (next !== before) {
       writeAtomic(configFile, next);
-      actions.push(`mcp: registered dsh-adapter globally (launcher: ${launcher.source}, approve, 3600s) — restart Codex to load it`);
+      actions.push(tr(`MCP: 已全局注册 dsh-adapter（启动方式: ${launcher.source}，自动批准，3600s）`, `mcp: registered dsh-adapter globally (launcher: ${launcher.source}, approve, 3600s)`));
     } else {
-      actions.push('mcp: dsh-adapter already registered');
+      actions.push(tr('MCP: dsh-adapter 已注册', 'mcp: dsh-adapter already registered'));
     }
   } catch (err) {
-    actions.push(`mcp: registration failed — ${String(err?.message ?? err).slice(0, 160)}`);
+    actions.push(tr(`MCP: 注册失败 — ${String(err?.message ?? err).slice(0, 160)}`, `mcp: registration failed — ${String(err?.message ?? err).slice(0, 160)}`));
   }
-  return { ok: true, actions };
+  return { ok: true, actions: [...actions, notice], notice };
 }
 
 // ---------- agy (Antigravity CLI) ----------

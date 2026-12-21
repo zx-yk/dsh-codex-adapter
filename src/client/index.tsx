@@ -780,8 +780,8 @@ function WorkersPanel({ ctx }: { ctx: any }) {
     try {
       const r = await post('/install', { target });
       if (r.ok === false) throw new Error(r.error);
-      setNotice((r.actions ?? []).join('；'));
-      setRowNote((m) => ({ ...m, [noteKey]: { kind: 'ok', text: copy.doneAt(new Date().toLocaleTimeString()) } }));
+      setNotice(r.notice ?? (r.actions ?? []).join('；'));
+      setRowNote((m) => ({ ...m, [noteKey]: { kind: 'ok', text: r.notice ?? copy.doneAt(new Date().toLocaleTimeString()) } }));
       const s = await get('/install/status'); if (s.ok) setStatus(s.status);
     } catch (e: any) {
       setNotice(String(e?.message ?? e));
