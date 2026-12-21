@@ -85,3 +85,51 @@ test('a continuation re-claims the workspace it is about to write', async () => 
   // Let the run settle; the stub host has no agents service, so it fails fast.
   await promise.catch(() => {});
 });
+
+test('cancellation keeps the lock while waiting for native idle and cannot be raced', async () => {
+  const r = registry();
+  const { job, disposedCount } = runningJob('hub-stopping');
+  r.jobs.set(job.id, job);
+  let idle;
+  job.handle.agent.whenIdle = () => new Promise(resolve => { idle = resolve; });
+  const pending = r.cancel(job.id);
+  assert.equal(hubViewTerminal(r.view(job)), false);
+  await r.cancel(job.id);
+  assert.equal(disposedCount(), 0);
+  await assert.rejects(r.continueJob(job.id, 'next'), /still stopping/);
+  idle();
+  await pending;
+  assert.equal(job.workspaceHeld, true);
+  r.releaseIdle(job);
+});
+
+test('a cancelled warm job transfers its claim to the continuation', async () => {
+  const r = registry();
+  const { job } = runningJob('hub-warm');
+  r.jobs.set(job.id, job);
+  job.handle.agent.followup = () => r.trackEvent(job.sessionId, {
+    type: 'turn/end', data: { reason: { kind: 'completed' } },
+  });
+  await r.cancel(job.id);
+  const next = await r.continueJob(job.id, 'next step');
+  await next.promise;
+  assert.equal(next.status, 'done');
+  assert.equal(job.handle, null);
+  assert.equal(hubViewTerminal(r.view(job)), true);
+  assert.equal(next.workspaceHeld, true);
+  r.releaseIdle(next);
+  assert.equal(hubViewTerminal(r.view(next)), true);
+});
+
+test('a failed cold resume cannot retain a workspace without a handle', async () => {
+  const r = registry();
+  const { job } = runningJob('hub-cold');
+  r.jobs.set(job.id, job);
+  job.status = 'done';
+  r.releaseIdle(job);
+  const next = await r.continueJob(job.id, 'next step');
+  await next.promise;
+  assert.equal(next.status, 'failed');
+  assert.match(next.error, /cold continuation/);
+  assert.equal(hubViewTerminal(r.view(next)), true);
+});

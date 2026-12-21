@@ -214,10 +214,10 @@ async function findIdempotentJob(key) {
   } catch { return undefined; }
 }
 
-async function acquireDispatchLock({ cwd, backend, mode, allowConcurrent }) {
+async function acquireDispatchLock({ cwd, backend, mode, allowConcurrent, continueFrom }) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return acquireCwdLock({ cwd, jobId: null, backend, mode, startedAt: new Date().toISOString(), allowConcurrent });
+      return acquireCwdLock({ cwd, jobId: null, backend, mode, startedAt: new Date().toISOString(), allowConcurrent, continueFrom });
     } catch (err) {
       if (!(err instanceof CwdLockError) || attempt > 0) throw err;
       if (err.holder.mode !== 'hub') {
@@ -677,6 +677,16 @@ server.registerTool('dsh_spawn_worker', {
   }
 });
 
+// A dropped POST response followed by a failed list leaves ownership unknown.
+// Keep the reservation until a subsequent status request can reconcile it.
+const pendingContinuations = new Map();
+function reconcileContinuation(lock, previousId, jobs) {
+  const next = jobs.find((j) => j?.continued_from === previousId && j.id && !hubViewTerminal(j));
+  if (next) updateCwdLockHolder({ cwd: lock.holder.cwd, jobId: next.id });
+  else lock.release();
+  return next;
+}
+
 server.registerTool('dsh_worker_status', {
   title: 'DSH worker status',
   description: 'List all DSH worker jobs in this session with live progress (turn/step, current tool, token usage) plus the cwd advisory locks (kind: "cwd-lock" entries show which workspace is held by which running job). Use it before dispatching into a busy workspace and to see whether spawned jobs are still running.',
@@ -686,6 +696,10 @@ server.registerTool('dsh_worker_status', {
   // null means "the list did not arrive" (hub down or the fetch failed); []
   // means the hub answered and has no jobs. Only the latter may release locks:
   // a down hub says nothing about whether its jobs still run.
+  // A continuation can acquire a new job id while list() is in flight.
+  // An older snapshot cannot prove that the new job is missing.
+  const observedLocks = getCwdLocks();
+  const pending = [...pendingContinuations];
   const remote = hubUp ? await hub.list().catch(() => null) : null;
   // Only an actual array is an authoritative answer. A hub that answered 200
   // without a jobs field yields undefined, which must not be converted to []
@@ -693,9 +707,12 @@ server.registerTool('dsh_worker_status', {
   const arrived = Array.isArray(remote);
   const remoteJobs = arrived ? remote : [];
   if (arrived) {
+    for (const [lock, previousId] of pending) {
+      if (pendingContinuations.delete(lock)) reconcileContinuation(lock, previousId, remoteJobs);
+    }
     // The list actually arrived: hub-held locks whose job is settled or gone
     // release now.
-    for (const jobId of settledHubLockIds(remoteJobs, getCwdLocks())) releaseCwdLockByJobId(jobId);
+    for (const jobId of settledHubLockIds(remoteJobs, observedLocks)) releaseCwdLockByJobId(jobId);
   }
   for (const j of remoteJobs) attachOrigin(j, j.id);
   const local = listJobs().map((j) => jobView(j));
@@ -895,19 +912,41 @@ server.registerTool('dsh_worker_continue', {
     text: z.string().min(1),
     timeout_seconds: z.number().int().positive().max(7200).optional(),
   },
-}, async ({ job_id, text, timeout_seconds }) => {
+}, async ({ job_id, text: instruction, timeout_seconds }) => {
   if (!sessionConfig.enabled) return dispatchDisabled();
   if (!job_id.startsWith('hub-')) return text({ error: 'continuing is only supported for hub jobs' });
   if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
-  let lock = null;
   try {
     const before = await hub.get(job_id, 0);
-    if (before?.cwd) lock = await acquireDispatchLock({ cwd: resolveWorkerCwd(before.cwd), backend: 'hub', mode: 'hub' });
-    const view = await hub.continue(job_id, text, timeout_seconds);
-    if (lock && view?.id) updateCwdLockHolder({ cwd: resolveWorkerCwd(before.cwd), jobId: view.id });
+    if (before?.status === 'running') return text({ error: 'worker is running: use dsh_worker_message to steer it' });
+    if (before?.disposing) return text({ error: 'worker is still disposing' });
+    if (!before?.cwd || before.id !== job_id) return text({ error: 'hub did not identify the worker workspace' });
+    const cwd = resolveWorkerCwd(before.cwd);
+    const lock = await acquireDispatchLock({
+      cwd, backend: 'hub', mode: 'hub', continueFrom: before.workspaceHeld ? job_id : undefined,
+    });
+    let view;
+    try {
+      view = await hub.continue(job_id, instruction, timeout_seconds);
+      if (!view?.id) throw new Error('hub returned no continuation id');
+    } catch (err) {
+      // A lost response can hide an accepted job. Reconcile, never resubmit.
+      if (err?.status >= 400 && err.status < 500) {
+        lock.release();
+        throw err;
+      }
+      const jobs = await hub.list().catch(() => null);
+      if (!Array.isArray(jobs)) {
+        pendingContinuations.set(lock, job_id);
+        return text({ error: 'Continuation outcome unknown. Workspace reserved. Check dsh_worker_status before retrying.', job_id });
+      }
+      view = reconcileContinuation(lock, job_id, jobs);
+      if (!view) throw err;
+    }
+    if (!lock.holder.jobId) updateCwdLockHolder({ cwd, jobId: view.id });
     attachOrigin(view, view.id);
     return text(view);
-  } catch (err) { lock?.release?.(); return text({ error: err?.message ?? String(err) }); }
+  } catch (err) { return text({ error: err?.message ?? String(err) }); }
 });
 
 server.registerTool('dsh_worker_cancel', {
