@@ -67,7 +67,7 @@ function staleHolder(key) {
   return false;
 }
 function writeLockFile(key, holder) {
-  try { mkdirSync(LOCK_DIR, { recursive: true }); writeFileSync(lockPath(key), JSON.stringify({ ...holder, pid: process.pid })); } catch { /* disk lock best-effort */ }
+  try { mkdirSync(LOCK_DIR, { recursive: true }); writeFileSync(lockPath(key), JSON.stringify(holder)); } catch { /* disk lock best-effort */ }
 }
 /** Synchronous sleep: acquireCwdLock is sync, so it cannot await a mutex. */
 function sleepSync(ms) {
@@ -131,7 +131,11 @@ function overlappingDiskHolder(key) {
   return null;
 }
 
-function acquireDiskLock(key, holder) {
+function canContinue(existing, key, continueFrom) {
+  return !!continueFrom && existing?.mode === 'hub' && existing.cwd === key && existing.jobId === continueFrom;
+}
+
+function acquireDiskLock(key, holder, continueFrom) {
   mkdirSync(LOCK_DIR, { recursive: true });
   return withDirMutex(() => {
     // Cross-process overlap BEFORE taking our key: another MCP session may
@@ -151,6 +155,13 @@ function acquireDiskLock(key, holder) {
         if (err?.code !== 'EEXIST') return; // no disk lock available; memory remains
         if (staleHolder(key)) continue;
         const existing = readLockFile(key) ?? { cwd: key, jobId: null, backend: 'unknown', mode: 'unknown', startedAt: null };
+        // Reserve the warm job's exact lock without an unlink/recreate gap.
+        // jobId:null prevents another continuation or a stale poll from
+        // claiming it while the hub is processing the request.
+        if (canContinue(existing, key, continueFrom)) {
+          writeFileSync(lockPath(key), JSON.stringify(holder));
+          return existing;
+        }
         throw new CwdLockError(existing);
       }
     }
@@ -209,18 +220,18 @@ export class CwdLockError extends Error {
  * release() is idempotent and safe to call from any settle path. With
  * allowConcurrent: true this is a deliberate no-op (the lock stays advisory).
  */
-export function acquireCwdLock({ cwd, jobId, backend, mode, startedAt, allowConcurrent = false }) {
+export function acquireCwdLock({ cwd, jobId, backend, mode, startedAt, allowConcurrent = false, continueFrom }) {
   if (allowConcurrent) return { holder: null, release() {} };
   const key = normalizeCwd(cwd);
   const existing = locks.get(key);
-  if (existing) throw new CwdLockError(existing);
+  if (existing && !canContinue(existing, key, continueFrom)) throw new CwdLockError(existing);
   // Nested workspaces: a job in /repo and another in /repo/src are two writers
   // of one tree. Checking only the exact key let both through (see cwdOverlaps).
   for (const [heldKey, heldHolder] of locks) {
-    if (cwdOverlaps(key, heldKey)) throw new CwdLockError({ ...heldHolder, conflict: 'overlapping-workspace' });
+    if (heldKey !== key && cwdOverlaps(key, heldKey)) throw new CwdLockError({ ...heldHolder, conflict: 'overlapping-workspace' });
   }
   const holder = { jobId, backend, mode, startedAt, cwd: key, pid: process.pid };
-  acquireDiskLock(key, holder);
+  const previous = acquireDiskLock(key, holder, continueFrom) ?? existing;
   locks.set(key, holder);
   let released = false;
   return {
@@ -228,7 +239,16 @@ export function acquireCwdLock({ cwd, jobId, backend, mode, startedAt, allowConc
     release() {
       if (released) return;
       released = true;
-      if (locks.get(key) === holder) locks.delete(key);
+      if (locks.get(key) !== holder) return;
+      // The hub rejected the continuation. Restore its original claim, not
+      // an unlocked workspace. Never roll back after binding the new job.
+      if (previous && holder.jobId === null) {
+        if (previous.pid === process.pid) locks.set(key, previous);
+        else locks.delete(key);
+        writeLockFile(key, previous);
+        return;
+      }
+      locks.delete(key);
       try {
         const current = readLockFile(key);
         if (!current || current.pid === holder.pid && current.jobId === holder.jobId) { try { unlinkSync(lockPath(key)); } catch (e) { if (e?.code !== 'ENOENT') try { rmSync(lockPath(key), { force: true }); } catch {} } }
@@ -246,24 +266,27 @@ export function updateCwdLockHolder({ cwd, jobId }) {
 
 /** Release whichever lock the given job holds (idempotent). */
 export function releaseCwdLockByJobId(jobId) {
+  if (!jobId) return false;
   let found = false;
   for (const [key, holder] of locks) {
     if (holder.jobId === jobId) { locks.delete(key); found = true; }
   }
-  let names = [];
-  try { names = readdirSync(LOCK_DIR); } catch { return found; }
-  for (const name of names) {
-    if (!name.endsWith('.json')) continue;
-    // A corrupt lock file must not abort the scan: an unreadable shard next to
-    // a real one used to throw out of the loop, so the in-memory release above
-    // never ran either and the workspace stayed wedged. Isolate per file.
-    let raw;
-    try { raw = JSON.parse(readFileSync(join(LOCK_DIR, name), 'utf8')); } catch { continue; }
-    if (raw?.jobId !== jobId) continue;
-    try { unlinkSync(join(LOCK_DIR, name)); }
-    catch (e) { if (e?.code !== 'ENOENT') try { rmSync(join(LOCK_DIR, name), { force: true }); } catch {} }
-    found = true;
-  }
+  // The check and unlink must not straddle another process's handoff.
+  try {
+    withDirMutex(() => {
+      for (const name of readdirSync(LOCK_DIR)) {
+        if (!name.endsWith('.json')) continue;
+        const path = join(LOCK_DIR, name);
+        // A corrupt lock file must not abort the scan.
+        let raw;
+        try { raw = JSON.parse(readFileSync(path, 'utf8')); } catch { continue; }
+        if (raw?.jobId !== jobId) continue;
+        try { unlinkSync(path); }
+        catch (e) { if (e?.code !== 'ENOENT') try { rmSync(path, { force: true }); } catch {} }
+        found = true;
+      }
+    });
+  } catch { /* keep the in-memory release on disk errors */ }
   return found;
 }
 

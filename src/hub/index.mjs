@@ -694,7 +694,6 @@ export class WorkerRegistry {
         job.endedAt = new Date().toISOString();
         job.currentTool = null;
         delete job.lease;
-        if (job.status === 'cancelled') job.disposing = false;
         this.publish();
         this.scheduleIdleRelease(job);
         for (const w of job.waiters.splice(0)) w();
@@ -760,7 +759,11 @@ export class WorkerRegistry {
 
   /** Keep one settled job's live agent for a warm continue, then release it. */
   scheduleIdleRelease(job) {
-    if (!job.handle || job._idleTimer) return;
+    // Cancellation owns the handle until the native driver has gone idle or
+    // disposal finishes. The run promise can settle before either happens.
+    if (job._cancelling || job.disposing) return;
+    if (!job.handle) { job.workspaceHeld = false; return; }
+    if (job._idleTimer) return;
     const raw = Number(this.getConfig?.().idle_release_seconds);
     const seconds = Number.isFinite(raw) ? Math.max(0, Math.min(3600, raw)) : 300;
     if (seconds === 0) { this.releaseIdle(job); return; }
@@ -953,6 +956,7 @@ export class WorkerRegistry {
     const previous = this.jobs.get(id);
     if (!previous) throw new Error(`no such job: ${id}`);
     if (previous.status === 'running') throw new Error('worker is running: use dsh_worker_message to steer it');
+    if (previous._cancelling || previous.disposing) throw new Error('worker is still stopping; wait for cancellation to finish');
     if (previous.continueOpen === true) throw new Error('worker is already being continued');
     if (typeof text !== 'string' || text.trim() === '') throw new Error('text must be non-empty');
     previous.continueOpen = true;
@@ -986,9 +990,10 @@ export class WorkerRegistry {
     this.jobs.set(newId, job);
     this.sessionJobs.set(previous.sessionId, job);
     // The continuation writes the same workspace as the job it continues, so it
-    // must re-claim it. A warm handle (oldHandle) had workspaceHeld cleared by
-    // the idle release that kept it alive; a cold resume never had it at all.
+    // must take over the claim. No timer remains to clear the old job's
+    // flag after we move a warm handle to its successor.
     job.workspaceHeld = true;
+    previous.workspaceHeld = false;
     const oldHandle = previous.handle;
     if (previous._idleTimer) { clearTimeout(previous._idleTimer); previous._idleTimer = undefined; }
     previous.handle = null;
@@ -1053,9 +1058,8 @@ export class WorkerRegistry {
       job.currentTool = null;
       delete job.lease;
       previous.continueOpen = false;
-      if (job.status === 'cancelled') job.disposing = false;
-      this.publish();
       this.scheduleIdleRelease(job);
+      this.publish();
       for (const w of job.waiters.splice(0)) w();
     });
     this.publish();
@@ -1239,11 +1243,14 @@ export class WorkerRegistry {
   async cancel(id, { keepSession = true } = {}) {
     const job = this.jobs.get(id);
     if (!job) return undefined;
+    if (job._cancelling || job.disposing) return job;
     if (job.status !== 'running') { this.releaseIdle(job); return job; }
     if (job._idleTimer) { clearTimeout(job._idleTimer); job._idleTimer = undefined; }
     const agent = job.handle?.agent;
     // Mark the outcome now so a caller polling immediately sees "stopped";
     // the transcript and idle convergence continue in the background.
+    job._cancelling = true;
+    job.workspaceHeld = true;
     job.status = 'cancelled';
     job.stopReason = 'cancelled';
     job.failureKind = 'cancelled';
@@ -1257,19 +1264,21 @@ export class WorkerRegistry {
       // Give the driver a bounded window to reach quiescence. When it does,
       // the handle stays warm and continueJob() can resume the same session.
       let idle = false;
+      let timer;
       try {
         idle = await Promise.race([
           Promise.resolve(agent.whenIdle()).then(() => true, () => false),
-          new Promise((resolve) => setTimeout(() => resolve(false), 10_000)),
+          new Promise((resolve) => { timer = setTimeout(() => resolve(false), 10_000); }),
         ]);
       } catch { idle = false; }
+      finally { clearTimeout(timer); }
       if (idle) {
         // The run() finally already settled the record; keep the handle so a
         // continue reuses the same agent (no cold resume needed). The workspace
         // stays claimed until that handle is actually released: this warm
         // session can still be resumed by continueJob() and write again.
-        job.workspaceHeld = true;
         try { await this.ctx.sessions.flush(agent.session); } catch { /* best effort */ }
+        job._cancelling = false;
         this.scheduleIdleRelease(job);
         this.publish();
         return job;
@@ -1279,19 +1288,25 @@ export class WorkerRegistry {
     }
 
     job.disposing = true;
+    job._cancelling = false;
     this.publish();
     const hadHandle = job.handle !== null && job.handle !== undefined;
     let disposed = !hadHandle;
+    let timer;
     try {
       disposed = await Promise.race([
         Promise.resolve(job.handle?.dispose()).then(() => true, () => false),
-        new Promise((resolve) => setTimeout(() => resolve(false), 5000)),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(false), 5000); }),
       ]);
     } catch {}
+    finally { clearTimeout(timer); }
     // A timed-out/rejected dispose is NOT proof the runtime stopped: keep
     // disposing=true so hubViewTerminal() cannot release the cwd lock.
-    if (disposed) job.disposing = false;
-    if (disposed) job.handle = null;
+    if (disposed) {
+      job.disposing = false;
+      job.workspaceHeld = false;
+      job.handle = null;
+    }
     this.publish();
     return job;
   }
