@@ -6,7 +6,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stripImages } from '../src/vision-route.mjs';
+import { stripImages, installVisionRoute } from '../src/vision-route.mjs';
 
 const img = (name) => ({ type: 'image', attachment: { name, mediaType: 'image/png' } });
 const transcript = (name) => ({ type: 'text', text: '[Image "' + name + '" transcribed by the vision bridge]\nstuff' });
@@ -53,4 +53,64 @@ test('content without images is returned untouched', () => {
 test('non-array content is passed through', () => {
   assert.equal(stripImages('not-an-array'), 'not-an-array');
   assert.equal(stripImages(undefined), undefined);
+});
+
+test('listModels returns [] when vision_provider is off and resumes when re-enabled', async () => {
+  let registered = null;
+  let delegateListCalls = 0;
+  const ctx = {
+    llm: {
+      registerAdapter(providers, adapter) {
+        registered = { providers, adapter };
+        return () => {};
+      },
+      async listModels(provider) {
+        delegateListCalls++;
+        assert.equal(provider, 'deepseek-official');
+        return [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash', inputModalities: ['text'] }];
+      },
+      async resolveModelInfo(provider, model) {
+        assert.equal(provider, 'deepseek-official');
+        return { id: model, name: 'DeepSeek-V4.1-Flash', inputModalities: ['text'] };
+      },
+      async *stream(options) {
+        yield options;
+      },
+    },
+    on() { return () => {}; },
+    logger: { info() {} },
+  };
+  let cfg = { vision_provider: 'off' };
+  const dispose = installVisionRoute(ctx, () => cfg);
+  try {
+    assert.deepEqual(registered.providers, ['deepseek-vision']);
+    // Hidden in model selector while vision_provider === 'off'
+    assert.deepEqual(await registered.adapter.listModels('deepseek-vision'), []);
+    assert.equal(delegateListCalls, 0);
+
+    // Existing sessions referencing deepseek-vision still resolve and stream with disabled notice
+    const resolved = await registered.adapter.resolveModel('deepseek-vision', 'deepseek-v4.1-flash');
+    assert.equal(resolved.provider, 'deepseek-vision');
+    const chunks = [];
+    for await (const chunk of registered.adapter.stream({
+      provider: 'deepseek-vision',
+      model: 'deepseek-v4.1-flash',
+      messages: [{ role: 'user', content: [img('a.png')] }],
+    })) {
+      chunks.push(chunk);
+    }
+    assert.equal(chunks.length, 1);
+    assert.equal(chunks[0].provider, 'deepseek-official');
+    assert.equal(chunks[0].messages[0].content.some((b) => b.type === 'image'), false);
+
+    // Live re-enable restores model cards without restart
+    cfg = { vision_provider: 'codex' };
+    const listed = await registered.adapter.listModels('deepseek-vision');
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].provider, 'deepseek-vision');
+    assert.equal(listed[0].name, 'DeepSeek-V4.1-Flash ◉');
+    assert.deepEqual(listed[0].inputModalities, ['text', 'image']);
+  } finally {
+    dispose();
+  }
 });

@@ -81,6 +81,7 @@ export function installVisionRoute(ctx, getConfig) {
     providerInfo: (p) => ({ id: p, name: tr('DeepSeek (视觉)', 'DeepSeek (Vision)') }),
     providerRetryPolicy: () => undefined,
     async listModels(p) {
+      if (getConfig().vision_provider === 'off') return [];
       const models = await llm.listModels(DELEGATE);
       return models.map((m) => ({ ...m, provider: p, name: `${m.name} ◉`, inputModalities: ['text', 'image'] }));
     },
