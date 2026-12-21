@@ -32,6 +32,23 @@ After the tag push, open **Actions → github-release** and confirm the run
 created `vX.Y.Z`. Do not stop at `npm publish`: npm, git tags and GitHub
 Releases are three different destinations.
 
+## Release notes
+
+Every release ships a checked-in notes file at `docs/releases/vX.Y.Z.md`.
+The `github-release` workflow and `npm run github:releases` publish that file
+as the GitHub Release body when it exists, and fall back to the commit list
+otherwise.
+
+Write the notes for users:
+
+- Describe functional changes only: new features, behavior changes, fixes.
+- Do not mention any personal information: names, email addresses, handles,
+  machine-specific paths or local environment details.
+- Keep the `**Full Changelog**` comparison link at the end.
+
+`tests/release-notes.test.mjs` rejects notes containing an email address, an
+author line, or a machine-specific path.
+
 ## What bump-version and smoke-pack now guard
 
 `bump-version` rewrites the version in `package.json`, the plugin manifest,
