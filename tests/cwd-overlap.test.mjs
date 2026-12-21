@@ -38,7 +38,9 @@ test('a shared string prefix without a separator boundary does not overlap', () 
 
 test('trailing separators and mixed separators are normalised', () => {
   assert.equal(cwdOverlaps('/repo/', '/repo/src/'), true);
-  assert.equal(cwdOverlaps('C:\\repo', 'C:/repo/src'), process.platform === 'win32');
+  assert.equal(cwdOverlaps('C:\\repo', 'C:/repo/src'), true);
+  // Separator folding is unconditional. Only case folding depends on the OS.
+  assert.equal(cwdOverlaps('C:\\Repo', 'C:/repo/src'), process.platform === 'win32');
 });
 
 test('a nested workspace is refused while the parent is held', () => {
