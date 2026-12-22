@@ -72,6 +72,16 @@ same queue (steer / queue / inject); the default `"back"` appends. The job view
 and `dsh_worker_inbox` apply to hub worker jobs only: standalone and external
 CLI workers have no native inbox and are refused with a clear error.
 
+## Model selection record
+
+A worker session records its resolved route — provider, model and reasoning
+effort — as a durable `model/selection` event when it is created (and when a
+cold continuation resumes it), the same event DSH writes when a person picks a
+model. DSH's model picker reads the session's `modelSelection` projection;
+that record keeps the picker on the effort the worker actually runs with
+instead of the model's default (`off`). `dsh_worker_status` still reports the
+dispatch `effort` field.
+
 ## Budget caps
 
 `dsh_run_worker` and `dsh_spawn_worker` accept an optional `budget` object:

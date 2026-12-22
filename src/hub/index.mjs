@@ -83,6 +83,19 @@ function installModelSelection(agentCtx, selection) {
   });
 }
 
+/**
+ * Record the initial model selection as a durable `model/selection` session
+ * event. DSH's own model picker reads the session's modelSelection projection,
+ * and that projection only learns the route from the first request/header;
+ * without this record an opened worker session can show the model's default
+ * effort (`off`) before or independent of that header. agentOptions alone
+ * never writes the event. Best-effort: older hosts without AgentModel.select
+ * are left untouched.
+ */
+function recordModelSelection(agent, selection) {
+  try { agent?.model?.select?.(selection); } catch { /* host has no durable selection record */ }
+}
+
 /** Inlined shape of createUserMessage (role + fresh id, frozen). */
 function userMessage(text) {
   return Object.freeze({
@@ -684,6 +697,7 @@ export class WorkerRegistry {
         setup: async (agentCtx, agent) => {
           if (job.singleProject) await setTaskDirectory(agentCtx, agent, cwdPath);
           installModelSelection(agentCtx, { current: selection, assembled: undefined });
+          recordModelSelection(agent, selection);
           if (presets !== undefined) await presets.mount(agentCtx, presetId);
           if (role === 'reviewer') this.applyReviewerPolicy(agentCtx, agent);
           // Nobody attends a worker session, so a question would wait forever
@@ -1134,6 +1148,7 @@ export class WorkerRegistry {
           agentOptions: { provider: previous.provider, model: previous.model, ...(previous.effort === undefined ? {} : { reasoningEffort: previous.effort }) },
           setup: async (agentCtx, agent) => {
             installModelSelection(agentCtx, { current: { provider: previous.provider, model: previous.model, reasoningEffort: previous.effort }, assembled: undefined });
+            recordModelSelection(agent, { provider: previous.provider, model: previous.model, ...(previous.effort === undefined ? {} : { reasoningEffort: previous.effort }) });
             if (previous.role === 'reviewer') this.applyReviewerPolicy(agentCtx, agent);
             installWorkerQuestionHandoff(agentCtx, job, () => this.publish(), () => this.sessionJobs.get(previous.sessionId) ?? job);
             this.attachMessageTracking(agentCtx, job);
