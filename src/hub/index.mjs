@@ -64,8 +64,19 @@ import { probeProvider } from '../provider-probe.mjs';
 
 /** Inlined from @deepseek-ai/dsh-agent model-selection.ts (same semantics). */
 function installModelSelection(agentCtx, selection) {
-  agentCtx.on('system-prompt/assemble', async (_assembly, _cause, next) => {
-    const selected = selection.current;
+  // The per-step modelSelection handed to system-prompt/assemble is the
+  // authority: DSH fixes it during step preparation and rejects an
+  // agent/request result that proposes a different provider/model/effort
+  // ("... proposed reasoning effort X after step preparation fixed Y; use
+  // agent.model.select() before step preparation"). The spawn-time snapshot
+  // is only the initial value: once a person picks another model or effort in
+  // the session's DSH model picker (a model/selection event), the step
+  // selection changes and these handlers must follow it or the next turn
+  // fails that invariant.
+  agentCtx.on('system-prompt/assemble', async (_assembly, context, next) => {
+    const stepSelection = context?.modelSelection;
+    if (stepSelection !== undefined) selection.current = stepSelection;
+    const selected = stepSelection ?? selection.current;
     const assembled = await next();
     selection.assembled = selected;
     if (selected === undefined) return assembled;

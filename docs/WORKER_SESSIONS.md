@@ -82,6 +82,13 @@ that record keeps the picker on the effort the worker actually runs with
 instead of the model's default (`off`). `dsh_worker_status` still reports the
 dispatch `effort` field.
 
+Both the prompt variables and the request override follow the step's
+`modelSelection` (the value DSH fixes during step preparation), not the
+spawn-time snapshot: after a person picks another model or effort in the
+session's model picker, the next turn runs with that choice instead of failing
+DSH's invariant check (`agent/request proposed ... after step preparation
+fixed ...`).
+
 ## Budget caps
 
 `dsh_run_worker` and `dsh_spawn_worker` accept an optional `budget` object:
