@@ -59,6 +59,12 @@ export function createScheduleStore({ file, now = () => new Date().toISOString()
 
   load();
 
+  // tick() awaits dispatch(), so two tick() calls could otherwise both see
+  // the same schedule due and dispatch it twice (the 30s timer can overlap a
+  // slow dispatch, and the HTTP/tool tick routes can be called concurrently).
+  // Serialize ticks like the Host schedule's management FIFO.
+  let tickQueue = Promise.resolve();
+
   function validate(schedule) {
     if (!schedule || typeof schedule !== 'object') throw new Error('schedule must be an object');
     if (typeof schedule.name !== 'string' || schedule.name.trim() === '') throw new Error('schedule name must be a non-empty string');
@@ -81,22 +87,30 @@ export function createScheduleStore({ file, now = () => new Date().toISOString()
     get(id) { return clone(state.schedules.find((s) => s.id === id) ?? null); },
 
     save(input) {
-      const kind = validate(input);
+      if (!input || typeof input !== 'object') validate(input);
       const existing = input.id ? state.schedules.find((s) => s.id === input.id) : undefined;
+      // Update is a patch: omitted fields keep their stored values (in
+      // particular cwd/tier/effort/role/budget must not silently fall back to
+      // defaults when only the timing or name changes). Explicit null clears.
+      const source = existing ? { ...existing } : {};
+      for (const [key, value] of Object.entries(input)) {
+        if (value !== undefined) source[key] = value;
+      }
+      const kind = validate(source);
       const stamp = now();
-      const at = kind === 'once' ? new Date(input.at).toISOString() : null;
-      const intervalSeconds = kind === 'interval' ? Number(input.interval_seconds) : null;
+      const at = kind === 'once' ? new Date(source.at).toISOString() : null;
+      const intervalSeconds = kind === 'interval' ? Number(source.interval_seconds) : null;
       const timingChanged = Boolean(existing) && (
         existing.kind !== kind ||
         (kind === 'once'
           ? existing.at !== at
           : Number(existing.interval_seconds) !== intervalSeconds)
       );
-      // tick() records a once schedule as spent via runs > 0, and a run also
-      // disables it. A timing change to a one-shot (interval -> once, or a
-      // moved `at`) arms a genuinely new trigger, so clear that spent-run
-      // block; lastRunAt/lastJobId/lastStatus stay as history. Non-timing
-      // updates keep runs/nextRunAt untouched.
+      // A successful run of a one-shot clears nextRunAt and disables it; a
+      // timing change (interval -> once, or a moved `at`) arms a genuinely
+      // new trigger, so reset the run counter kept as history and let the
+      // nextRunAt gate pass. lastRunAt/lastJobId/lastStatus stay as history;
+      // non-timing updates keep runs/nextRunAt untouched.
       const rearmOnce = timingChanged && kind === 'once';
       let nextRunAt;
       if (!existing) {
@@ -115,16 +129,16 @@ export function createScheduleStore({ file, now = () => new Date().toISOString()
       }
       const record = {
         id: existing?.id ?? newId(),
-        name: String(input.name).trim(),
-        task: String(input.task),
+        name: String(source.name).trim(),
+        task: String(source.task),
         kind,
         ...(kind === 'interval' ? { interval_seconds: intervalSeconds } : { at }),
-        cwd: input.cwd ?? null,
-        tier: input.tier ?? 'flash',
-        effort: input.effort ?? null,
-        role: input.role ?? null,
-        budget: input.budget ?? null,
-        enabled: input.enabled !== false,
+        cwd: source.cwd ?? null,
+        tier: source.tier ?? 'flash',
+        effort: source.effort ?? null,
+        role: source.role ?? null,
+        budget: source.budget ?? null,
+        enabled: source.enabled === undefined ? true : source.enabled === true,
         createdAt: existing?.createdAt ?? stamp,
         updatedAt: stamp,
         nextRunAt,
@@ -137,8 +151,11 @@ export function createScheduleStore({ file, now = () => new Date().toISOString()
         throw new Error(`schedule limit reached (${maxSchedules})`);
       }
       if (existing) {
-        const idx = state.schedules.findIndex((s) => s.id === existing.id);
-        state.schedules[idx] = record;
+        // Mutate in place, dropping fields the new kind no longer has. A tick
+        // that is awaiting dispatch() holds this same object; replacing it
+        // would lose the run it records when the await returns.
+        for (const key of Object.keys(existing)) if (!(key in record)) delete existing[key];
+        Object.assign(existing, record);
       } else {
         state.schedules.push(record);
       }
@@ -164,19 +181,33 @@ export function createScheduleStore({ file, now = () => new Date().toISOString()
     },
 
     /** Run every schedule that is due at `atMs`. Returns dispatched records. */
-    async tick(atMs = Date.now()) {
+    tick(atMs = Date.now()) {
+      const run = tickQueue.then(() => tickNow(atMs));
+      tickQueue = run.then(() => undefined, () => undefined);
+      return run;
+    },
+  };
+
+  /** One serialized tick pass. */
+  async function tickNow(atMs) {
       if (typeof dispatch !== 'function') throw new Error('schedule tick needs a dispatch function');
       const dispatched = [];
-      for (const s of state.schedules) {
+      for (const s of [...state.schedules]) {
+        if (!state.schedules.includes(s)) continue;
         if (!s.enabled) continue;
         if (s.kind === 'once') {
           if (!s.at) continue;
           if (Date.parse(s.at) > atMs) continue;
-          if (s.runs > 0) continue;
+          // nextRunAt is the durable armed/spent flag for a one-shot: save()
+          // sets it to `at` when arming (and a successful run clears it).
+          // Do not use runs: a failed dispatch keeps the one-shot retryable.
+          if (!s.nextRunAt) continue;
         } else {
           const due = s.nextRunAt ? Date.parse(s.nextRunAt) : (s.lastRunAt ? Date.parse(s.lastRunAt) + s.interval_seconds * 1000 : atMs);
           if (Number.isFinite(due) && due > atMs) continue;
         }
+        const firedKind = s.kind;
+        const firedTiming = firedKind === 'once' ? s.at : Number(s.interval_seconds);
         const stamp = now();
         let status = 'dispatched';
         let jobId = null;
@@ -195,23 +226,37 @@ export function createScheduleStore({ file, now = () => new Date().toISOString()
         } catch (err) {
           status = 'failed: ' + errorText(err);
         }
+        if (!state.schedules.includes(s)) continue;
         s.lastRunAt = stamp;
         s.lastJobId = jobId;
         s.lastStatus = status;
         s.runs = (s.runs ?? 0) + 1;
-        if (s.kind === 'once') {
-          s.enabled = false;
-          s.nextRunAt = null;
-        } else {
-          const base = Date.parse(stamp);
-          s.nextRunAt = new Date((Number.isFinite(base) ? base : atMs) + s.interval_seconds * 1000).toISOString();
+        const timingUnchanged = s.kind === firedKind && (
+          s.kind === 'once' ? s.at === firedTiming : Number(s.interval_seconds) === firedTiming
+        );
+        if (timingUnchanged) {
+          if (status === 'dispatched') {
+            if (s.kind === 'once') {
+              s.enabled = false;
+              s.nextRunAt = null;
+            } else {
+              const base = Date.parse(stamp);
+              s.nextRunAt = new Date((Number.isFinite(base) ? base : atMs) + s.interval_seconds * 1000).toISOString();
+            }
+          } else if (s.kind === 'interval') {
+            const base = Date.parse(stamp);
+            s.nextRunAt = new Date((Number.isFinite(base) ? base : atMs) + s.interval_seconds * 1000).toISOString();
+          } else if (!s.nextRunAt) {
+            // A failed one-shot delivery must stay armed and due so a later
+            // tick can retry it (the Host schedule also retains failed tasks).
+            s.nextRunAt = s.at ?? null;
+          }
         }
         dispatched.push(clone(s));
       }
       if (dispatched.length > 0) persist();
       return dispatched;
-    },
-  };
+  }
 }
 
 export const SCHEDULE_MIN_INTERVAL_SECONDS = MIN_INTERVAL_SECONDS;

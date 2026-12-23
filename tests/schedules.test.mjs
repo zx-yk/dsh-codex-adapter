@@ -229,3 +229,136 @@ test('an already-run once schedule fires again after moving at and re-enabling i
   assert.equal(dispatched.length, 2);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('overlapping ticks dispatch a due schedule only once', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let calls = 0;
+  const t0 = Date.parse('2026-01-01T00:00:00.000Z');
+  const { s, dir } = store({
+    now: () => new Date(t0).toISOString(),
+    dispatch: async () => { calls += 1; await gate; return { id: 'job-' + calls }; },
+  });
+  s.save({ name: 'once', task: 'work', kind: 'once', at: '2026-01-01T00:00:00.000Z' });
+  const first = s.tick(t0);
+  const second = s.tick(t0);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  release();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(calls, 1);
+  assert.equal(a.length, 1);
+  assert.equal(b.length, 0);
+  assert.equal(s.list()[0].runs, 1);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('a save during an in-flight tick keeps the recorded run', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const t0 = Date.parse('2026-01-01T00:00:00.000Z');
+  let calls = 0;
+  const { s, dir } = store({
+    now: () => new Date(t0).toISOString(),
+    dispatch: async () => { calls += 1; await gate; return { id: 'job-' + calls }; },
+  });
+  const saved = s.save({ name: 'every', task: 'work', kind: 'interval', interval_seconds: 60 });
+  const pending = s.tick(t0);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const renamed = s.save({ id: saved.id, name: 'renamed', task: 'work', kind: 'interval', interval_seconds: 60 });
+  assert.equal(renamed.name, 'renamed');
+  release();
+  const [out] = await Promise.all([pending]);
+  assert.equal(out.length, 1);
+  const rec = s.get(saved.id);
+  assert.equal(rec.name, 'renamed');
+  assert.equal(rec.runs, 1);
+  assert.equal(rec.lastRunAt, new Date(t0).toISOString());
+  assert.equal(rec.nextRunAt, new Date(t0 + 60_000).toISOString());
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('a failed one-shot dispatch stays armed and retries on the next tick', async () => {
+  const t0 = Date.parse('2026-01-01T00:00:00.000Z');
+  let attempts = 0;
+  const { s, dir } = store({
+    now: () => new Date(t0).toISOString(),
+    dispatch: async () => { attempts += 1; if (attempts === 1) throw new Error('boom'); return { id: 'job-' + attempts }; },
+  });
+  const saved = s.save({ name: 'once', task: 'work', kind: 'once', at: new Date(t0).toISOString() });
+  const first = await s.tick(t0);
+  assert.equal(first.length, 1);
+  assert.match(first[0].lastStatus, /^failed: boom/);
+  let rec = s.get(saved.id);
+  assert.equal(rec.enabled, true);
+  assert.equal(rec.runs, 1);
+  assert.equal(rec.nextRunAt, new Date(t0).toISOString());
+  const second = await s.tick(t0 + 1000);
+  assert.equal(second.length, 1);
+  assert.equal(second[0].lastStatus, 'dispatched');
+  assert.equal(attempts, 2);
+  rec = s.get(saved.id);
+  assert.equal(rec.enabled, false);
+  assert.equal(rec.nextRunAt, null);
+  assert.equal(rec.runs, 2);
+  assert.equal((await s.tick(t0 + 2000)).length, 0);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('updating without enabled preserves a disabled schedule', async () => {
+  const t0 = Date.parse('2026-01-01T00:00:00.000Z');
+  const { s, dir } = store({ now: () => new Date(t0).toISOString() });
+  const created = s.save({ name: 'off', task: 'work', kind: 'interval', interval_seconds: 60 });
+  s.setEnabled(created.id, false);
+  const updated = s.save({ id: created.id, name: 'still off', task: 'work', kind: 'interval', interval_seconds: 60 });
+  assert.equal(updated.enabled, false);
+  assert.equal((await s.tick(t0 + 60_000)).length, 0);
+  const enabled = s.save({ id: created.id, name: 'on', task: 'work', kind: 'interval', interval_seconds: 60, enabled: true });
+  assert.equal(enabled.enabled, true);
+  assert.equal((await s.tick(t0 + 120_000)).length, 1);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('updating a spent once without timing or enabled keeps it disabled', async () => {
+  const t0 = Date.parse('2026-01-01T00:00:00.000Z');
+  const { s, dir } = store({ now: () => new Date(t0).toISOString() });
+  const at = new Date(t0).toISOString();
+  const saved = s.save({ name: 'one', task: 'once', kind: 'once', at });
+  assert.equal((await s.tick(t0)).length, 1);
+  const updated = s.save({ id: saved.id, name: 'renamed' });
+  assert.equal(updated.enabled, false);
+  assert.equal(updated.at, at);
+  assert.equal(updated.runs, 1);
+  assert.equal(updated.nextRunAt, null);
+  assert.equal((await s.tick(t0 + 1000)).length, 0);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('an update that omits optional fields preserves the stored configuration', async () => {
+  const t0 = Date.parse('2026-01-01T00:00:00.000Z');
+  const { s, dir } = store({ now: () => new Date(t0).toISOString() });
+  const created = s.save({
+    name: 'full', task: 'work', kind: 'interval', interval_seconds: 60,
+    cwd: '/work', tier: 'pro', effort: 'high', role: 'reviewer', budget: { tokens: 1000 }, enabled: true,
+  });
+  const [ran] = await s.tick(t0);
+  const updated = s.save({ id: created.id, name: 'renamed' });
+  assert.equal(updated.name, 'renamed');
+  assert.equal(updated.task, 'work');
+  assert.equal(updated.kind, 'interval');
+  assert.equal(updated.interval_seconds, 60);
+  assert.equal(updated.cwd, '/work');
+  assert.equal(updated.tier, 'pro');
+  assert.equal(updated.effort, 'high');
+  assert.equal(updated.role, 'reviewer');
+  assert.deepEqual(updated.budget, { tokens: 1000 });
+  assert.equal(updated.enabled, true);
+  assert.equal(updated.runs, ran.runs);
+  assert.equal(updated.nextRunAt, ran.nextRunAt);
+  assert.equal(updated.lastRunAt, ran.lastRunAt);
+  const cleared = s.save({ id: created.id, cwd: null, effort: null, role: null, budget: null });
+  assert.equal(cleared.cwd, null);
+  assert.equal(cleared.effort, null);
+  assert.equal(cleared.role, null);
+  assert.equal(cleared.budget, null);
+  rmSync(dir, { recursive: true, force: true });
+});

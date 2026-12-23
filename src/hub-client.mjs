@@ -191,6 +191,7 @@ export const hub = {
   scheduleRemove: (id) => call(`/schedules/${encodeURIComponent(String(id))}`, { method: 'DELETE' }),
   scheduleEnable: (id) => call(`/schedules/${encodeURIComponent(String(id))}/enable`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((b) => b.schedule),
   scheduleDisable: (id) => call(`/schedules/${encodeURIComponent(String(id))}/disable`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((b) => b.schedule),
+  scheduleToggle: (id, enabled) => call(`/schedules/${encodeURIComponent(String(id))}/${enabled ? 'enable' : 'disable'}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((b) => b.schedule),
   scheduleTick: () => call('/schedules/tick', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }),
   // Mission task board.
   missionList: () => call('/missions').then((b) => b.missions),

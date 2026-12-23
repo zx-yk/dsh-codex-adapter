@@ -22,7 +22,7 @@ import { dispatchFailure, classifyHubError, createIdempotencyCache } from './res
 // switch to the plugin's own directory before any dispatch.
 const sandboxTemp = prepareSandboxTemp();
 
-const server = new McpServer({ name: 'dsh-adapter', version: '0.2.35' });
+const server = new McpServer({ name: 'dsh-adapter', version: '0.2.36' });
 
 const tierSchema = z.enum(['flash', 'pro']).optional().describe('Worker model tier. flash = mechanical, well-scoped work (single-file edits, lookups, formatting); pro = multi-file changes, debugging, design judgment. Omit to use the session default. Ignored when worker= is set.');
 const effortSchema = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional().describe('Reasoning effort for the worker (off, minimal, low, medium, high, xhigh, max). Omit to use the session default. With worker= it only applies when passed explicitly and the profile supports it (agy maps to low/medium/high).');
@@ -1158,12 +1158,12 @@ server.registerTool('dsh_checkpoint_cleanup', {
 
 server.registerTool('dsh_schedule_save', {
   title: 'Create or update a dispatch schedule',
-  description: 'Create or update a durable schedule that dispatches a worker job automatically: kind=interval with interval_seconds >= 60 (recurring) or kind=once with an ISO `at` timestamp. Persisted by the hub and evaluated on its watchdog tick. Requires the hub.',
+  description: 'Create or update a durable schedule that dispatches a worker job automatically: kind=interval with interval_seconds >= 60 (recurring) or kind=once with an ISO `at` timestamp. Updating with an id changes only the supplied fields: omitted name, task, timing and dispatch fields keep their stored values. Persisted by the hub and evaluated on its watchdog tick. Requires the hub.',
   inputSchema: {
     id: z.string().optional().describe('Existing schedule id to update; omit to create'),
-    name: z.string().describe('Human-readable schedule name'),
-    task: z.string().describe('Task text for each dispatched worker job'),
-    kind: z.enum(['interval', 'once']).optional().describe('interval (default) or once'),
+    name: z.string().optional().describe('Human-readable schedule name (required when creating)'),
+    task: z.string().optional().describe('Task text for each dispatched worker job (required when creating)'),
+    kind: z.enum(['interval', 'once']).optional().describe('interval (default when creating) or once; omitted on update keeps the stored kind'),
     interval_seconds: z.number().int().min(60).optional().describe('Recurring interval in seconds (>= 60)'),
     at: z.string().optional().describe('ISO timestamp for kind=once'),
     cwd: z.string().optional(),
@@ -1303,7 +1303,7 @@ server.registerTool('dsh_mission_remove', {
   inputSchema: { mission_id: z.string() },
 }, async ({ mission_id }) => {
   if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
-  try { return text(await hub.missionRemove(mission_id)); }
+  try { return text(await hub.missionDelete(mission_id)); }
   catch (err) { return text({ error: err?.message ?? String(err) }); }
 });
 
