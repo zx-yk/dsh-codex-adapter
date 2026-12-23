@@ -141,12 +141,13 @@ export const inject = ['agents', 'sessions', 'agentDefaultModel', 'tools', 'llm'
 // before the panel is ever opened. Absent preference means "browser decides".
 function seedLangFromHost(ctx) {
   try {
-    const pref = ctx.settings?.get?.('locale')?.preference;
+    const settings = ctx.get?.('settings');
+    const pref = localePreferenceFromSettings(settings);
     if (pref) setLang(pref);
   } catch { /* settings service absent or shaped differently — keep the default */ }
 }
 
-import { setLang } from '../i18n.mjs';
+import { localePreferenceFromSettings, setLang } from '../i18n.mjs';
 
 const ROUTE_BASE = '/_dsh/dsh-adapter';
 // Tier -> {provider, model}. The defaults live in tier-binding.mjs; the

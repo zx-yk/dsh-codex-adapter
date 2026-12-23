@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { hostCompatibility, compareHost, hostVersionFromContext, TESTED_HOST } from '../src/compat.mjs';
 
 test('the tested host is supported', () => {
@@ -71,4 +72,24 @@ test('hostVersionFromContext tolerates Cordis strict-inject getters that throw',
     get: () => undefined,
   };
   assert.equal(hostVersionFromContext(strictCtx), process.env.DSH_VERSION?.trim() || null);
+});
+
+test('hostVersionFromContext reads the runtime version from the DSH plugin package table', () => {
+  const lookups = [];
+  const ctx = {
+    baseUrl: 'file:///profile/index.mjs',
+    get: (k) => (k === 'pluginPackages' ? {
+      packageOf: (spec, parent) => {
+        lookups.push([spec, parent]);
+        return spec === '@deepseek-ai/dsh-app-boot' ? { version: '0.3.0-rc.5' } : undefined;
+      },
+    } : undefined),
+  };
+  assert.equal(hostVersionFromContext(ctx), '0.3.0-rc.5');
+  assert.deepEqual(lookups[0], ['@deepseek-ai/dsh-app-boot', 'file:///profile/index.mjs']);
+});
+
+test('the declared tested host matches the compatibility matrix constant', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(pkg.dshHostRuntime.testedHost, TESTED_HOST);
 });

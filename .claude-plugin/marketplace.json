@@ -3,12 +3,12 @@
   "owner": {
     "name": "zx-yk"
   },
-  "description": "Dispatch subtasks to DeepSeek Harness (DSH) agents as native subagents with live progress",
+  "description": "把任务分派给 DeepSeek Harness（DSH）代理，作为原生子代理运行并实时显示进度",
   "plugins": [
     {
       "name": "dsh-adapter",
       "source": "./",
-      "description": "Dispatch subtasks to DeepSeek Harness (DSH) agents as native subagents with live progress",
+      "description": "把任务分派给 DeepSeek Harness（DSH）代理，作为原生子代理运行并实时显示进度",
       "category": "productivity"
     }
   ]

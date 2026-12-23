@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.36</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.37</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
 </p>
 
 <p align="center">
@@ -33,7 +33,7 @@
 </p>
 <p align="center"><sub>设置 → DSH Adapter → 集成：每个宿主一行，带状态色点，每次操作的结果就地显示。</sub></p>
 
-> 兼容性：在 DSH `0.3.0-rc.2` 上实测通过，支持范围 `0.2.2-rc.1` 至 `0.3.x`（`< 0.4.0`）。更老的宿主仍可做普通派发，但可能没有 `agents.resume` / `agent.steer`，此时 `dsh_worker_continue` 与 `dsh_worker_message` 会直接报错而不是假装成功。详见 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)。
+> 兼容性：在 DSH `0.3.0-rc.5` 上实测通过，支持范围 `0.2.2-rc.1` 至 `0.3.x`（`< 0.4.0`）。更老的宿主仍可做普通派发，但可能没有 `agents.resume` / `agent.steer`，此时 `dsh_worker_continue` 与 `dsh_worker_message` 会直接报错而不是假装成功。详见 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)。
 
 ## Worker 会话
 

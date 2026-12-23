@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Adapter",
+    "description": "Claude Code / Codex 可以给 DSH 代理分派任务，在宿主里显示为原生子代理、进度可见。配置派发默认值、执行方式，以及接入视觉与生图能力，一键装进宿主。"
+  }
+}

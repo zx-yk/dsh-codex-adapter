@@ -1,9 +1,9 @@
 {
   "name": "@zoraxylia/dsh-codex-adapter",
-  "version": "0.2.36",
+  "version": "0.2.37",
   "type": "module",
   "main": "./src/hub/index.mjs",
-  "description": "Dispatch tasks from Claude Code / Codex to DSH agents as native subagents with live progress; configure dispatch defaults, execution mode, and vision / image-generation access, installed into the host in one click.",
+  "description": "Claude Code / Codex 可以给 DSH 代理分派任务，在宿主里显示为原生子代理、进度可见。配置派发默认值、执行方式，以及接入视觉与生图能力，一键装进宿主。",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -44,6 +44,7 @@
   "exports": {
     ".": "./src/hub/index.mjs",
     "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "peerDependencies": {
@@ -51,7 +52,7 @@
     "react-dom": "^18.0.0"
   },
   "dshHostRuntime": {
-    "testedHost": "0.3.0-rc.2",
+    "testedHost": "0.3.0-rc.5",
     "_comment": "Documentation only - these @deepseek-ai/* packages are provided by the DSH HOST at runtime (worker.cordis.yml composition + host profile), never by this package. They were peerDependencies in <=0.1.0-rc.2, but npm 7+ auto-installs peers (optional ones included when placeable), and the pinned versions ERESOLVE against the host newer transitive tree (issue #3): a plain npm install of @zoraxylia/dsh-codex-adapter failed. Keep these pins in sync with the DSH version this release is tested against (README badge).",
     "@deepseek-ai/dsh-agent": "0.1.0-rc.6",
     "@deepseek-ai/dsh-agent-presets": "0.1.0-rc.6",
@@ -130,6 +131,7 @@
     "agy",
     "grok",
     "statusline",
+    "locale",
     "cordis.patch.yml",
     "worker.cordis.yml",
     ".claude-plugin",

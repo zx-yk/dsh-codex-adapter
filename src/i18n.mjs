@@ -15,5 +15,26 @@ export function setLang(lang) {
 
 export function getLang() { return LANG; }
 
+/**
+ * Read DSH's durable locale preference. DSH 0.3 exposes only
+ * SettingsForms.describe(); older builds exposed settings.get(name).
+ * @param settings Host settings service, if any.
+ * @returns the stored language id, or undefined when unset/unreadable.
+ */
+export function localePreferenceFromSettings(settings) {
+  try {
+    const forms = settings?.describe?.();
+    if (Array.isArray(forms)) {
+      const pref = forms.find((entry) => entry?.ns === 'locale')?.value?.preference;
+      if (typeof pref === 'string' && pref !== '') return pref;
+    }
+  } catch { /* unreadable settings form */ }
+  try {
+    const pref = settings?.get?.('locale')?.preference;
+    if (typeof pref === 'string' && pref !== '') return pref;
+  } catch { /* older settings shape unavailable */ }
+  return undefined;
+}
+
 /** Pick the string for the active locale. Both branches are cheap literals. */
 export function tr(zh, en) { return LANG === 'zh' ? zh : en; }

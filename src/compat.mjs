@@ -6,7 +6,7 @@
 
 import { compareSemver } from './semver.mjs';
 
-export const TESTED_HOST = '0.3.0-rc.2';
+export const TESTED_HOST = '0.3.0-rc.5';
 export const MIN_HOST = '0.2.2-rc.1';
 // Exclusive upper bound: every 0.3.x release is below 0.4.0-0, while
 // 0.4.0-rc.1 and 0.4.0 are at or above it and therefore untested.
@@ -55,6 +55,22 @@ export function hostVersionFromContext(ctx) {
     read(() => ctx?.get?.('app')?.version),
     read(() => ctx?.get?.('host')?.version),
     read(() => ctx?.get?.('runtime')?.version),
+    // DSH 0.3.0-rc.5 exposes no app/host/runtime version service; the runtime
+    // package that getDshRuntimeVersion() reads is resolvable through the
+    // profile package table. Use its app-boot manifest version (the same
+    // package the host uses for engines.dsh compatibility checks).
+    read(() => {
+      const packages = ctx?.get?.('pluginPackages');
+      if (typeof packages?.packageOf !== 'function') return undefined;
+      const parents = [ctx?.baseUrl, import.meta.url].filter((value) => typeof value === 'string' && value);
+      for (const specifier of ['@deepseek-ai/dsh-app-boot', '@deepseek-ai/dsh']) {
+        for (const parent of parents) {
+          const version = packages.packageOf(specifier, parent)?.version;
+          if (typeof version === 'string' && version.trim() !== '') return version.trim();
+        }
+      }
+      return undefined;
+    }),
     read(() => ctx?.version),
     read(() => ctx?.app?.version),
     read(() => process.env.DSH_VERSION),
