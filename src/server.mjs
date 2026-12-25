@@ -14,7 +14,7 @@ import { createWorktree, removeWorktree, listWorktrees, repoRootOf } from './wor
 import { resolveWorkerCwd } from './paths.mjs';
 import { detectOrchestrator } from './process-info.mjs';
 import { prepareSandboxTemp } from './sandbox-temp.mjs';
-import { readHistory, historyStats } from './history.mjs';
+import { readHistory, historyStats, readHistoryRecord } from './history.mjs';
 import { roleProblem, cliOptionProblem } from './dispatch-policy.mjs';
 import { dispatchFailure, classifyHubError, createIdempotencyCache } from './resilience.mjs';
 
@@ -22,7 +22,7 @@ import { dispatchFailure, classifyHubError, createIdempotencyCache } from './res
 // switch to the plugin's own directory before any dispatch.
 const sandboxTemp = prepareSandboxTemp();
 
-const server = new McpServer({ name: 'dsh-adapter', version: '0.2.37' });
+const server = new McpServer({ name: 'dsh-adapter', version: '0.2.38' });
 
 const tierSchema = z.enum(['flash', 'pro']).optional().describe('Worker model tier. flash = mechanical, well-scoped work (single-file edits, lookups, formatting); pro = multi-file changes, debugging, design judgment. Omit to use the session default. Ignored when worker= is set.');
 const effortSchema = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional().describe('Reasoning effort for the worker (off, minimal, low, medium, high, xhigh, max). Omit to use the session default. With worker= it only applies when passed explicitly and the profile supports it (agy maps to low/medium/high).');
@@ -932,10 +932,24 @@ server.registerTool('dsh_worker_continue', {
   if (!job_id.startsWith('hub-')) return text({ error: 'continuing is only supported for hub jobs' });
   if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
   try {
-    const before = await hub.get(job_id, 0);
+    let before;
+    let fromHistory = false;
+    try {
+      before = await hub.get(job_id, 0);
+    } catch (err) {
+      // The hub only knows the jobs of its current process. A job from a
+      // previous run (or one pruned after its retention window) is still in
+      // history.jsonl: read its workspace and route metadata from there so
+      // the hub can resume the original DSH session cold.
+      if (err?.status !== 404 || !/no such job/i.test(String(err?.message ?? ''))) throw err;
+      const record = readHistoryRecord(job_id);
+      if (!record) throw err;
+      fromHistory = true;
+      before = { ...record, disposing: false, workspaceHeld: false };
+    }
     if (before?.status === 'running') return text({ error: 'worker is running: use dsh_worker_message to steer it' });
     if (before?.disposing) return text({ error: 'worker is still disposing' });
-    if (!before?.cwd || before.id !== job_id) return text({ error: 'hub did not identify the worker workspace' });
+    if (!before?.cwd || before.id !== job_id) return text({ error: fromHistory ? 'the historical job has no recorded workspace; cannot reserve its cwd' : 'hub did not identify the worker workspace' });
     const cwd = resolveWorkerCwd(before.cwd);
     const lock = await acquireDispatchLock({
       cwd, backend: 'hub', mode: 'hub', continueFrom: before.workspaceHeld ? job_id : undefined,

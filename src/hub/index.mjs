@@ -12,7 +12,7 @@ import { cwdOverlaps, normalizeCwd } from '../cwd-lock.mjs';
 import { createShardWriter, readMergedStatus } from '../status-shard.mjs';
 import { procAlive, killWorkerProcess, parsePid, ProcKillRefused } from '../proc-kill.mjs';
 import { installWorkerQuestionHandoff } from '../worker-question.mjs';
-import { appendHistory, backfillHistory, historyStats, readHistory, readHistoryIds } from '../history.mjs';
+import { appendHistory, backfillHistory, historyStats, readHistory, readHistoryIds, readHistoryRecord } from '../history.mjs';
 import { DEFAULT_STALL_SECONDS, jobProblem, budgetProblem, quietSeconds } from '../job-watchdog.mjs';
 import { prepareSandboxTemp } from '../sandbox-temp.mjs';
 import { createWorkflowStore } from '../workflows.mjs';
@@ -169,6 +169,13 @@ async function setTaskDirectory(agentCtx, agent, cwd) {
   if (normalizeCwd(actual) !== normalizeCwd(cwd)) {
     throw new Error(`DSH selected working directory ${actual} instead of ${cwd}`);
   }
+}
+
+/** True when a cold resume failed because DSH has no stored session for that id. */
+function isMissingSessionError(err) {
+  if (!err) return false;
+  if (err.name === 'SessionPersistenceNotFoundError') return true;
+  return /session\b.*\bnot found|no such session/i.test(String(err.message ?? err));
 }
 
 // A hub process can run for weeks. Keep completed jobs long enough for the
@@ -1104,10 +1111,58 @@ export class WorkerRegistry {
   }
 
 
+  /** The grouping choice a historical job ran under, when the record predates the field. */
+  defaultSingleProject() {
+    const registry = this.ctx.get?.('workspaceRegistry');
+    const cfg = this.getConfig?.() ?? {};
+    const mode = projectSetting('project_mode', cfg.project_mode ?? GLOBAL_CONFIG_DEFAULTS.project_mode);
+    return !!registry && mode === 'single';
+  }
+
+  /**
+   * Rebuild continuation inputs for a job this process no longer holds in
+   * memory. Terminal jobs are persisted to history.jsonl, so after a hub
+   * restart (or once pruneSettled drops an old row) the id is still known and
+   * its DSH session can be resumed cold. The record is only metadata: the
+   * conversation lives in DSH's session store, and a missing session fails
+   * with a clear error instead of masquerading as an unknown job.
+   */
+  historicalJob(record) {
+    if (!record.cwd) throw new Error(`cannot continue ${record.id}: the history record has no workspace directory`);
+    if (!record.sessionId) throw new Error(`cannot continue ${record.id}: the history record has no session id`);
+    const live = this.sessionJobs.get(record.sessionId);
+    if (live && live.status === 'running') {
+      throw new Error(`session ${record.sessionId} is already running as job ${live.id}`);
+    }
+    return {
+      id: record.id,
+      sessionId: record.sessionId,
+      tier: record.tier ?? undefined,
+      provider: record.provider ?? undefined,
+      model: record.model ?? undefined,
+      effort: record.effort ?? undefined,
+      source: record.source ?? undefined,
+      cwd: record.cwd,
+      task: record.task ?? '',
+      status: record.status ?? 'done',
+      singleProject: record.singleProject === undefined ? this.defaultSingleProject() : record.singleProject === true,
+      ...(record.role === undefined ? {} : { role: record.role }),
+      ...(record.worktree === undefined ? {} : { worktree: record.worktree }),
+      ...(record.budget === undefined ? {} : { budget: record.budget }),
+      continueOpen: false,
+      handle: null,
+      workspaceHeld: false,
+    };
+  }
+
   /** Continue a settled hub job in the same worker session. */
   async continueJob(id, text, { timeout_seconds } = {}) {
-    const previous = this.jobs.get(id);
-    if (!previous) throw new Error(`no such job: ${id}`);
+    let previous = this.jobs.get(id);
+    if (!previous) {
+      const record = readHistoryRecord(id);
+      if (!record) throw new Error(`no such job: ${id}`);
+      previous = this.historicalJob(record);
+    }
     if (previous.status === 'running') throw new Error('worker is running: use dsh_worker_message to steer it');
     if (previous._cancelling || previous.disposing) throw new Error('worker is still stopping; wait for cancellation to finish');
     if (previous.continueOpen === true) throw new Error('worker is already being continued');
@@ -1155,23 +1210,30 @@ export class WorkerRegistry {
       let handle = oldHandle;
       if (!handle) {
         if (typeof this.ctx.agents?.resume !== 'function') throw new Error('cold continuation is not supported by this host');
-        handle = await this.ctx.agents.resume({
-          resumeSessionId: previous.sessionId,
-          agentOptions: { provider: previous.provider, model: previous.model, ...(previous.effort === undefined ? {} : { reasoningEffort: previous.effort }) },
-          setup: async (agentCtx, agent) => {
-            installModelSelection(agentCtx, { current: { provider: previous.provider, model: previous.model, reasoningEffort: previous.effort }, assembled: undefined });
-            recordModelSelection(agent, { provider: previous.provider, model: previous.model, ...(previous.effort === undefined ? {} : { reasoningEffort: previous.effort }) });
-            if (previous.role === 'reviewer') this.applyReviewerPolicy(agentCtx, agent);
-            installWorkerQuestionHandoff(agentCtx, job, () => this.publish(), () => this.sessionJobs.get(previous.sessionId) ?? job);
-            this.attachMessageTracking(agentCtx, job);
-            agentCtx.on('session/event', (_session, event) => this.trackEvent(previous.sessionId, event));
-            agentCtx.on('agent/error', (payload) => {
-              const target = this.sessionJobs.get(previous.sessionId) ?? job;
-              const err = payload?.error;
-              if (target.status !== 'needs_input') target.error = err?.message ?? String(err);
-            });
-          },
-        });
+        try {
+          handle = await this.ctx.agents.resume({
+            resumeSessionId: previous.sessionId,
+            agentOptions: { provider: previous.provider, model: previous.model, ...(previous.effort === undefined ? {} : { reasoningEffort: previous.effort }) },
+            setup: async (agentCtx, agent) => {
+              installModelSelection(agentCtx, { current: { provider: previous.provider, model: previous.model, reasoningEffort: previous.effort }, assembled: undefined });
+              recordModelSelection(agent, { provider: previous.provider, model: previous.model, ...(previous.effort === undefined ? {} : { reasoningEffort: previous.effort }) });
+              if (previous.role === 'reviewer') this.applyReviewerPolicy(agentCtx, agent);
+              installWorkerQuestionHandoff(agentCtx, job, () => this.publish(), () => this.sessionJobs.get(previous.sessionId) ?? job);
+              this.attachMessageTracking(agentCtx, job);
+              agentCtx.on('session/event', (_session, event) => this.trackEvent(previous.sessionId, event));
+              agentCtx.on('agent/error', (payload) => {
+                const target = this.sessionJobs.get(previous.sessionId) ?? job;
+                const err = payload?.error;
+                if (target.status !== 'needs_input') target.error = err?.message ?? String(err);
+              });
+            },
+          });
+        } catch (err) {
+          if (isMissingSessionError(err)) {
+            throw new Error(`cannot resume the original DSH session ${previous.sessionId} for job ${previous.id}: that session was not found on this machine (the history record alone cannot restore the conversation)`);
+          }
+          throw err;
+        }
       }
       // message() can queue another turn as soon as the handle is published.
       // Restore the checkout first, even when reusing a warm agent.

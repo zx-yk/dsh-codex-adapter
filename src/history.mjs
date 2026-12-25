@@ -63,6 +63,9 @@ export function historyRecord(job) {
     ...(job.changedFiles === undefined ? {} : { changed_files: job.changedFiles }),
     ...(job.messageLog === undefined ? {} : { message_log: job.messageLog.slice(-20) }),
     ...(job.questions === undefined ? {} : { questions: job.questions }),
+    // Grouping choice: a cold continuation needs it to reselect the task
+    // cwd after DSH restores the session to its immutable header directory.
+    ...(job.singleProject === undefined ? {} : { singleProject: job.singleProject === true }),
   };
 }
 
@@ -145,6 +148,16 @@ export function appendHistory(job) {
   pruneIfNeeded();
 }
 
+const TEXT_COLUMNS = ['task', 'result', 'error', 'model', 'tier', 'effort', 'status', 'source', 'backend', 'profile'];
+function normalizeTextColumns(rec) {
+  // Old records may contain arrays/objects in text columns (the empty-object
+  // task once crashed React with error #31). Normalize on read as well as write.
+  for (const key of TEXT_COLUMNS) {
+    if (rec[key] !== undefined && rec[key] !== null && typeof rec[key] !== 'string') rec[key] = asText(rec[key]);
+  }
+  return rec;
+}
+
 /** Newest first, filtered and paged. */
 export function readHistory({ limit = 100, offset = 0, tier, status, source } = {}) {
   const records = [];
@@ -155,16 +168,29 @@ export function readHistory({ limit = 100, offset = 0, tier, status, source } = 
     if (tier && rec.tier !== tier) continue;
     if (status && rec.status !== status) continue;
     if (source && rec.source !== source) continue;
-    // Old records may contain arrays/objects in text columns (the empty-object
-    // task once crashed React with error #31). Normalize on read as well as write.
-    for (const key of ['task', 'result', 'error', 'model', 'tier', 'effort', 'status', 'source', 'backend', 'profile']) {
-      if (rec[key] !== undefined && rec[key] !== null && typeof rec[key] !== 'string') rec[key] = asText(rec[key]);
-    }
-    records.push(rec);
+    records.push(normalizeTextColumns(rec));
   }
   records.reverse();
   const page = records.slice(Math.max(0, offset), Math.max(0, offset) + Math.max(1, limit));
   return { records: page, total: records.length };
+}
+
+/**
+ * One persisted record by job id, newest match first, or null. Used to
+ * continue a job the current hub process no longer holds in memory: after a
+ * restart (or once pruneSettled drops an old row) the id is still durable in
+ * history.jsonl, so its workspace and DSH session id remain reachable.
+ */
+export function readHistoryRecord(id) {
+  if (typeof id !== 'string' || id === '') return null;
+  const all = lines() ?? [];
+  for (let i = all.length - 1; i >= 0; i--) {
+    let rec;
+    try { rec = JSON.parse(all[i]); } catch { continue; }
+    if (!rec || rec.id !== id || synthetic(rec)) continue;
+    return normalizeTextColumns(rec);
+  }
+  return null;
 }
 
 /** Aggregates over the filtered set (all of it, not just the page). */

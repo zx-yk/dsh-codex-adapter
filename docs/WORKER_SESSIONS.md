@@ -142,6 +142,11 @@ After a job settles, its live agent is kept for `idle_release_seconds`
 - Warm: no new session; the original agent's context is intact.
 - Cold: after the idle release, the host's `agents.resume` is used when
   available; otherwise the call fails with a clear error.
+- After a hub restart (or once the job row was pruned from memory), the
+  durable history record supplies the workspace and DSH session id, so the
+  same session can still be resumed cold. If this machine has no stored
+  DSH session for that id, the call fails with a session-not-found error
+  instead of `no such job`.
 - A new job is created with `continued_from = <previous job id>`.
 - Continuing a running job is refused; use `dsh_worker_message` instead.
 
