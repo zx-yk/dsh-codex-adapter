@@ -26,7 +26,9 @@ test('MCP continuation reserves the exact warm lock, rolls back rejection and ha
     const send = (body, status = 200) => { res.writeHead(status); res.end(JSON.stringify(body)); };
     if (path === '/ping') return send({ service: 'dsh-adapter-hub' });
     if (path === '/jobs/hub-new/continue') {
-      jobs.push({ id: 'hub-recovered', status: 'running', continued_from: next.id, cwd });
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      jobs.push({ id: 'hub-recovered', status: 'running', continued_from: next.id, cwd, idempotency_key: JSON.parse(body).idempotency_key });
       offline = true;
       return res.destroy();
     }
@@ -80,7 +82,9 @@ test('MCP continuation reserves the exact warm lock, rolls back rejection and ha
   assert.equal((await call('dsh_spawn_worker', { task: 'other', cwd: join(cwd, 'sub') })).rejected_by, 'cwd-lock');
   finish();
   assert.equal((await result).id, next.id);
-  assert.deepEqual(requests, Array(2).fill({ text: 'next', timeout_seconds: 30 }));
+  assert.deepEqual(requests.map(({ text, timeout_seconds }) => ({ text, timeout_seconds })), Array(2).fill({ text: 'next', timeout_seconds: 30 }));
+  assert.match(requests[0].idempotency_key, /^continue-/);
+  assert.notEqual(requests[0].idempotency_key, requests[1].idempotency_key);
   assert.deepEqual(await holders(), [next.id]);
   assert.match((await resume()).error, /already held/);
   next.status = 'done';

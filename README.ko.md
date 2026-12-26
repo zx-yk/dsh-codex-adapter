@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 현재 plugin 릴리스: <code data-adapter-version>0.2.38</code> &middot; DSH <code>0.2.2-rc.1+</code>에서 테스트됨</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 현재 plugin 릴리스: <code data-adapter-version>0.2.39</code> &middot; DSH <code>0.2.2-rc.1+</code>에서 테스트됨</sub>
 </p>
 
 <p align="center">
@@ -58,7 +58,7 @@ worker는 Claude Code / Codex / Antigravity / Grok에서 일반 subagent로 표�
 
 ### 🏛️ 호스트 내 DSH 세션
 
-bundle을 DSH profile에 설치하면 각 worker는 first-class DSH session이 됩니다. Web UI에 표시되고, 작업 디렉터리별로 그룹화되며, tier별로 선택한 Agent preset으로 마운트됩니다. DSH가 실행 중이 아니면 standalone DSH runtime으로 폴백하므로 CI 및 headless 환경에서도 작동합니다.
+각 Hub worker는 선택한 등급의 프리셋으로 별도의 DSH 세션을 시작합니다. 새 세션은 기본적으로 `Codex Tasks` 프로젝트에 모입니다. 파일 작업과 잠금에는 각 작업에 지정된 디렉터리를 사용합니다.
 
 </td>
 <td width="50%">
@@ -74,7 +74,7 @@ DSH의 model은 text-only입니다. `describe_image`는 이제 키가 있을 때
 
 ### 🛡️ 디스패치 가드레일
 
-모든 dispatch는 무엇이든 실행되기 전에 검사됩니다. worker→worker 중첩은 origin-chain 깊이 3으로 제한되고 순환은 거부됩니다. 다른 job이 이미 보유한 workspace에 대한 두 번째 worker는 보유자 정보와 함께 거부됩니다 — 조용히 대기열에 넣지 않습니다. 거부는 읽을 수 있는 오류입니다: 기다리거나 범위를 다시 잡으세요. 우회하지 마세요.
+worker 호출은 기본적으로 3단계까지 중첩할 수 있으며 순환 호출은 거부됩니다. 작업 디렉터리가 사용 중이면 Hub가 다음 쓰기 작업을 대기열에 넣습니다. 패널에서 대기 순서를 확인할 수 있습니다.
 
 </td>
 <td width="50%">
@@ -110,7 +110,7 @@ Claude Code / Codex / Antigravity / Grok (orchestrator, keeps its own model)
   └─ ds-flash / ds-pro  ← native subagent shell (progress shows in the host's task UI)
        └─ MCP: dsh_run_worker(tier, effort, cwd, worker=)
             ├─ worker="agy"/"grok" → that external CLI runs the task (explicit opt-in)
-            ├─ hub reachable → session inside DSH (visible in the Web UI, grouped by cwd)
+            ├─ Hub 연결 가능 → 기본적으로 공용 프로젝트에 DSH 세션 생성
             └─ otherwise     → dsh-jsonrpc-agent runtime (worker.cordis.yml)
                  └─ DeepSeek V4 Flash / Pro (DSH SDK, event stream → progress and token stats)
 ```
@@ -375,10 +375,10 @@ progress는 동시에 `~/.config/dsh-adapter/status.d/`에 미러링됩니다(wr
 
 ## 디스패치 가드레일
 
-모든 dispatch는 무엇이든 실행되기 전에 검사됩니다 — 거부는 읽을 수 있는 오류이며 결코 조용한 대기열이 아닙니다:
+이전 버전의 Hub, 독립 실행형 worker 및 외부 CLI는 작업 디렉터리가 충돌하면 쓰기 작업을 즉시 거부합니다.
 
 - **Origin chain**: 각 dispatch는 worker→worker origin chain에 hop을 추가합니다. 제한(`origin_depth_limit`, 기본값 3)보다 깊은 중첩은 거부되고, 순환(같은 backend + cwd가 두 번 나타남)도 거부됩니다 — 재귀적 worker 자기 증폭을 막는 가드입니다.
-- **cwd advisory lock**: workspace당 실행 중인 worker 하나. 점유된 workspace에 대한 두 번째 dispatch는 보유자의 job id, backend, 시작 시간과 함께 거부됩니다 — 끝날 때까지 기다리거나, `dsh_worker_cancel`로 취소하거나, `allow_concurrent_cwd: true`를 전달하세요(읽기 전용 작업에만). (이제 role: "reviewer" 필요, 허브 모드 전용)
+- **쓰기 작업 대기열.** Hub는 기본적으로 디렉터리가 비워질 때까지 다음 쓰기 작업을 대기열에 넣습니다. 충돌 시 즉시 거부하려면 `queue_if_busy: false`를 지정하세요. `allow_concurrent_cwd: true`는 Hub 모드에서 `role: "reviewer"`를 지정한 읽기 전용 작업에만 사용할 수 있습니다.
 
 ## 디스패치 플레이북
 
@@ -450,7 +450,7 @@ dispatch를 *잘* 하는 방법 — flash vs pro 선택, 자기 완결적인 브
 이 패키지는 유효한 DSH bundle(`dsh.bundle` + `cordis.patch.yml`)이기도 합니다. `dsh plugin add dsh-adapter`로 DSH Web profile에 설치하면:
 
 - **Worker session이 first-class citizen이 됩니다**: DSH host에서 first-class session으로 실행되고(`agents.create` + session별 model/effort waterfall + 기본 preset), Web UI session 목록에 표시되며, 언제든 열어 전체 실행을 확인할 수 있습니다
-- **작업 디렉터리별 구성**: Web UI에서 worker session을 cwd별로 관리할 수 있습니다
+- **세션 그룹화.** `project_mode: "per-cwd"`를 설정하면 새 세션을 작업 디렉터리별로 묶을 수 있습니다. 기존 세션은 원래 프로젝트에 남습니다. [worker 세션 안내](./docs/WORKER_SESSIONS.md)
 - **Loopback API**:
   - `POST/GET /_dsh/dsh-adapter/jobs`: 작업 생성, 목록, long-poll 결과, 취소
   - `GET /_dsh/dsh-adapter/ping`: health check(MCP shim이 hub 실행 여부를 감지하는 데 사용)

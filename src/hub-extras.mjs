@@ -8,9 +8,12 @@
 // is therefore registered WITHOUT a trailing slash and parses its own suffix,
 // mirroring the main hub's /jobs route.
 
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { createWorkflowStore } from './workflows.mjs';
+import { createWorktree, listWorktrees, removeWorktree } from './worktree.mjs';
+import { readHistoryRecord } from './history.mjs';
 import { createCheckpoint, restoreCheckpoint, listCheckpoints, getCheckpoint, removeCheckpoint, cleanupOldCheckpoints } from './checkpoints.mjs';
 import { createScheduleStore } from './schedules.mjs';
 import { createMissionStore } from './missions.mjs';
@@ -20,38 +23,59 @@ import { createHookStore } from './hooks.mjs';
 const CONFIG_DIR = join(homedir(), '.config', 'dsh-adapter');
 
 /**
- * Build a workflow store wired to the hub's own spawn/get/cancel so a
+ * Build a workflow store wired to the hub's own spawn/wait/cancel so a
  * workflow step is an ordinary hub worker job (visible in the Web UI, under
  * the same cwd lock and budget rules).
  */
-export function buildWorkflowStore(hub, { file } = {}) {
+export function buildWorkflowStore(hub, { file, responseWaitMs } = {}) {
   return createWorkflowStore({
     file: file ?? join(CONFIG_DIR, 'workflows.json'),
-    dispatch: async (spec) => {
-      const job = await hub.spawn({
-        task: spec.task,
-        tier: spec.tier ?? 'flash',
-        effort: spec.effort ?? 'high',
-        cwd: spec.cwd ?? process.cwd(),
-        source: 'workflow',
-        timeout_seconds: Number(spec.timeout_seconds) > 0 ? Number(spec.timeout_seconds) : 1800,
-        ...(spec.preset === undefined ? {} : { preset: spec.preset }),
-        ...(spec.provider === undefined ? {} : { provider: spec.provider }),
-        ...(spec.model === undefined ? {} : { model: spec.model }),
-        ...(spec.role === undefined ? {} : { role: spec.role }),
-        ...(spec.isolation === undefined ? {} : { isolation: spec.isolation }),
-        ...(spec.budget === undefined ? {} : { budget: spec.budget }),
-        ...(spec.worktree === undefined ? {} : { worktree: spec.worktree }),
-        origin_chain: [{ source: 'workflow', backend: 'hub', cwd: spec.cwd ?? process.cwd() }],
-        origin_depth: 1,
-      });
-      return job;
+    responseWaitMs,
+    dispatch: async (spec, previous) => {
+      const sourceCwd = spec.cwd ?? process.cwd();
+      let worktree;
+      if (spec.isolation === 'worktree') {
+        if (previous && existsSync(previous.path)) {
+          // Resume in the same checkout, including any edits left by the failed attempt.
+          const registered = listWorktrees(sourceCwd).find(tree => resolve(tree.path) === resolve(previous.path));
+          if (registered?.branch !== previous.branch) throw new Error(`workflow worktree no longer on ${previous.branch}: ${previous.path}`);
+          worktree = previous;
+        } else {
+          worktree = createWorktree({ cwd: sourceCwd });
+        }
+      }
+      const cwd = worktree?.path ?? sourceCwd;
+      try {
+        return await hub.spawn({
+          task: spec.task,
+          tier: spec.tier ?? 'flash',
+          effort: spec.effort ?? 'high',
+          cwd, source: 'workflow', manage_lock: true, queue_if_busy: true,
+          timeout_seconds: Number(spec.timeout_seconds) > 0 ? Number(spec.timeout_seconds) : 1800,
+          ...(spec.preset === undefined ? {} : { preset: spec.preset }),
+          ...(spec.provider === undefined ? {} : { provider: spec.provider }),
+          ...(spec.model === undefined ? {} : { model: spec.model }),
+          ...(spec.role === undefined ? {} : { role: spec.role }),
+          ...(spec.budget === undefined ? {} : { budget: spec.budget }),
+          ...(worktree ? { worktree } : {}),
+          origin_chain: [{ source: 'workflow', backend: 'hub', cwd }],
+          origin_depth: 1,
+        });
+      } catch (err) {
+        if (worktree && worktree !== previous) {
+          const accepted = [...hub.jobs.values()].find(job => job.worktree?.path === worktree.path);
+          if (accepted) return accepted;
+          removeWorktree(worktree);
+        }
+        throw err;
+      }
     },
+    findJob: id => hub.jobs?.get(id) ?? readHistoryRecord(id),
     wait: async (jobId, timeoutSeconds) => {
       const seconds = Number(timeoutSeconds) > 0 ? Number(timeoutSeconds) : 1800;
-      return hub.get(jobId, seconds);
+      return await hub.wait(jobId, seconds * 1000) ?? readHistoryRecord(jobId);
     },
-    cancel: async (jobId) => { await hub.cancel(jobId).catch(() => {}); },
+    cancel: jobId => hub.cancel(jobId, { keepSession: false }),
   });
 }
 
@@ -63,7 +87,7 @@ export function buildWorkflowStore(hub, { file } = {}) {
 export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRejectionFor, sendJson, readBody, disposers, routeAuth, configDir = CONFIG_DIR, tickMs = 30_000 }) {
   if (typeof routeAuth !== 'function') throw new Error('registerExtraRoutes requires routeAuth');
   const workflowFile = join(configDir, 'workflows.json');
-  const store = buildWorkflowStore(hub, { file: workflowFile });
+  const store = buildWorkflowStore(hub, { file: workflowFile, responseWaitMs: 1000 });
   const checkpointDir = join(configDir, 'checkpoints');
   const scheduleStore = createScheduleStore({
     file: join(configDir, 'schedules.json'),
@@ -73,6 +97,7 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
       effort: spec.effort ?? 'high',
       cwd: spec.cwd ?? process.cwd(),
       source: 'schedule',
+      manage_lock: true, queue_if_busy: false,
       timeout_seconds: 1800,
       ...(spec.role === undefined ? {} : { role: spec.role }),
       ...(spec.budget === undefined ? {} : { budget: spec.budget }),
@@ -366,6 +391,7 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
         effort: spec.effort ?? 'high',
         cwd: spec.cwd ?? process.cwd(),
         source: 'hook',
+        manage_lock: true, queue_if_busy: false,
         timeout_seconds: 1800,
         ...(spec.role === undefined ? {} : { role: spec.role }),
         ...(spec.budget === undefined ? {} : { budget: spec.budget }),

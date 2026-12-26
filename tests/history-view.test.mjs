@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { historyStatItems, groupHistoryByDay, defaultHistoryDay, historyDayKey, formatHistoryAvg } from '../src/client/history-view.mjs';
+import { HISTORY_PAGE_SIZE, historyPath, historyStatItems, groupHistoryByDay, defaultHistoryDay, historyDayKey, formatHistoryAvg } from '../src/client/history-view.mjs';
 
 const copy = {
   historyTotal: 'Total',
@@ -58,4 +58,25 @@ test('history average duration formats hours and minutes instead of raw seconds'
   assert.equal(formatHistoryAvg(65), '1m05s');
   assert.equal(formatHistoryAvg(3900), '1h05m');
   assert.equal(formatHistoryAvg(undefined), '0s');
+});
+
+test('history sends real page offsets and preserves search text and group names', () => {
+  const filters = { q: 'D:\\目录 + data', project: 'A & B', model: 'model/v1', status: 'failed', from: '' };
+  const { searchParams: query } = new URL(historyPath(filters, 2), 'http://localhost');
+  assert.equal(query.get('offset'), String(2 * HISTORY_PAGE_SIZE));
+  assert.equal(query.get('limit'), String(HISTORY_PAGE_SIZE));
+  for (const key of ['q', 'project', 'model', 'status']) assert.equal(query.get(key), filters[key]);
+  assert.equal(query.has('from'), false);
+  const session = new URL(historyPath({ sessionId: 's/1?#' }, 0), 'http://localhost');
+  assert.equal(session.searchParams.get('sessionId'), 's/1?#');
+  assert.equal(session.searchParams.get('offset'), '0');
+});
+
+test('filter end date includes the whole local day and grouping uses the start date', () => {
+  const date = '2026-12-31';
+  const { searchParams } = new URL(historyPath({ from: date, to: date }, 0), 'http://localhost');
+  assert.equal(searchParams.get('from'), new Date(2026, 11, 31).toISOString());
+  assert.equal(searchParams.get('to'), new Date(2027, 0, 1).toISOString());
+  const days = groupHistoryByDay([{ startedAt: '2026-12-31T23:58:00', endedAt: '2027-01-01T00:02:00' }]);
+  assert.equal(days[0].day, date);
 });

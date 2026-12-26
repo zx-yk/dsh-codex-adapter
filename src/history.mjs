@@ -3,12 +3,14 @@
 // disappears on restart. Every terminal job is appended here once, so the
 // settings page can show a durable history board with basic aggregates.
 
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, renameSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
+import { withFileMutex } from './file-mutex.mjs';
 import { homedir } from 'node:os';
 
 const CONFIG_DIR = join(homedir(), '.config', 'dsh-adapter');
 const FILE = join(CONFIG_DIR, 'history.jsonl');
+const MUTEX = join(CONFIG_DIR, '.history.lock');
 const MAX_RECORDS = 2000;
 const MAX_BYTES = 8 * 1024 * 1024;
 // Tests and verification scripts used to append their synthetic jobs to the
@@ -32,9 +34,16 @@ const clip = (value, max) => {
 
 /** The durable subset of a job, with long text clipped. */
 export function historyRecord(job) {
+  const messageLog = job.messageLog ?? job.message_log;
   return {
     id: job.id,
     sessionId: job.sessionId ?? null,
+    continued_from: job.continued_from ?? null,
+    title: clip(job.title, 120),
+    project: job.project ?? null,
+    stopReason: job.stopReason ?? null,
+    failure_kind: job.failureKind ?? job.failure_kind ?? null,
+    idempotency_key: job.idempotencyKey ?? job.idempotency_key ?? null,
     tier: asText(job.tier),
     provider: asText(job.provider),
     model: asText(job.model),
@@ -61,7 +70,7 @@ export function historyRecord(job) {
     ...(job.worktree === undefined ? {} : { worktree: job.worktree }),
     ...(job.budget === undefined ? {} : { budget: job.budget }),
     ...(job.changedFiles === undefined ? {} : { changed_files: job.changedFiles }),
-    ...(job.messageLog === undefined ? {} : { message_log: job.messageLog.slice(-20) }),
+    ...(messageLog === undefined ? {} : { message_log: messageLog.slice(-20) }),
     ...(job.questions === undefined ? {} : { questions: job.questions }),
     // Grouping choice: a cold continuation needs it to reselect the task
     // cwd after DSH restores the session to its immutable header directory.
@@ -75,23 +84,28 @@ function lines() {
   catch { return null; } // a transient read failure is not an empty history
 }
 
-/** Ids already persisted, so a restart does not duplicate a job. */
-export function readHistoryIds() {
-  const ids = new Set();
-  for (const line of lines() ?? []) {
-    try { const rec = JSON.parse(line); if (rec?.id) ids.add(rec.id); } catch { /* skip */ }
+// The Hub and standalone workers share one file. Rebuild the index only when
+// another writer has changed it, instead of reparsing up to 8 MiB per job.
+let index;
+function historyIndex() {
+  const stat = statSync(FILE, { throwIfNoEntry: false });
+  if (index && index.size === stat?.size && index.mtimeMs === stat?.mtimeMs && index.ino === stat?.ino) return index;
+  const rows = lines();
+  if (!rows) throw new Error('Could not read worker history');
+  const jobs = new Map();
+  for (const line of rows) {
+    let rec;
+    try { rec = JSON.parse(line); } catch { continue; }
+    if (rec?.id && !synthetic(rec)) jobs.set(rec.id, normalizeTextColumns(rec));
   }
-  return ids;
+  index = { jobs, size: stat?.size, mtimeMs: stat?.mtimeMs, ino: stat?.ino, count: rows.length };
+  return index;
 }
 
-// Two independent caps: MAX_BYTES protects the disk, MAX_RECORDS bounds the
-// board. A byte-only check let history.jsonl grow far past its documented
-// 2000-row cap (observed: 3000 rows, under 1 MB, never pruned), because small
-// records reach 2000 long before 8 MB. The count is tracked in memory and
-// re-synced from disk periodically so a second writer process cannot make it
-// drift far enough to defeat the cap.
-let recordCount = null;
-let appendsSinceSync = 0;
+export function readHistoryIds() {
+  try { return new Set(historyIndex().jobs.keys()); }
+  catch { return new Set(); } // unavailable history must not block live work
+}
 
 function renameWithRetry(from, to) {
   const RETRYABLE = new Set(['EPERM', 'EBUSY', 'EACCES']);
@@ -104,51 +118,54 @@ function renameWithRetry(from, to) {
     }
   }
 }
-function pruneIfNeeded() {
-  let size;
-  try { size = statSync(FILE).size; } catch { return; }
-  if (recordCount === null || appendsSinceSync >= 250) {
-    const actual = lines();
-    if (actual === null) return;
-    recordCount = actual.length;
-    appendsSinceSync = 0;
-  }
-  if (size <= MAX_BYTES && recordCount <= MAX_RECORDS) return;
-  const all = lines();
-  if (all === null) return;
-  const kept = all.slice(-MAX_RECORDS);
+// Leave 5% headroom after compaction so the next append is cheap too.
+function rewriteHistory(jobs) {
+  const all = [...jobs.values()].map((job) => JSON.stringify(job) + '\n');
+  let bytes = 0;
+  let first = all.length;
+  const compact = all.length > MAX_RECORDS || all.reduce((n, line) => n + Buffer.byteLength(line), 0) > MAX_BYTES;
+  if (compact) {
+    while (first > 0 && all.length - first < MAX_RECORDS * 0.95) {
+      bytes += Buffer.byteLength(all[first - 1]);
+      if (bytes > MAX_BYTES * 0.95) break;
+      first--;
+    }
+  } else first = 0;
   const temp = `${FILE}.tmp-${process.pid}`;
-  writeFileSync(temp, kept.join('\n') + (kept.length ? '\n' : ''));
-  // Windows can transiently refuse a rename with EPERM/EBUSY while an indexer,
-  // antivirus scan or a concurrent reader holds the destination open. A few
-  // bounded retries ride that out instead of failing the append (and the
-  // caller's settle path) on a lock that clears in milliseconds.
+  writeFileSync(temp, all.slice(first).join(''));
   renameWithRetry(temp, FILE);
-  recordCount = kept.length;
-  appendsSinceSync = 0;
+  index = undefined;
 }
 
 export function appendHistory(job) {
   if (synthetic(job)) return;
-  mkdirSync(CONFIG_DIR, { recursive: true });
-  // De-duplicate against the file, not against a caller's cached id set.
-  // jobs.mjs and hub/index.mjs each snapshot readHistoryIds() at module load
-  // and then own independent copies; the same settled job reaching both
-  // appendHistory calls wrote two identical lines (observed: 2 rows for one
-  // job), which inflated every count on the history board. The check is
-  // cheap (one read per settle) and is the only place that sees the truth.
-  if (job?.id) {
-    try {
-      if (readHistoryIds().has(job.id)) return;
-    } catch { /* unreadable history: fall through and append */ }
-  }
-  appendFileSync(FILE, JSON.stringify(historyRecord(job)) + '\n');
-  if (recordCount !== null) recordCount += 1;
-  appendsSinceSync += 1;
-  pruneIfNeeded();
+  withFileMutex(MUTEX, () => {
+    const current = historyIndex();
+    if (current.jobs.has(job.id)) return;
+    const line = JSON.stringify(historyRecord(job)) + '\n';
+    appendFileSync(FILE, line);
+    const { size, mtimeMs, ino } = statSync(FILE);
+    current.jobs.set(job.id, JSON.parse(line));
+    Object.assign(current, { size, mtimeMs, ino, count: current.count + 1 });
+    if (size > MAX_BYTES || current.count > MAX_RECORDS) rewriteHistory(current.jobs);
+  });
 }
 
-const TEXT_COLUMNS = ['task', 'result', 'error', 'model', 'tier', 'effort', 'status', 'source', 'backend', 'profile'];
+/** Repair the association for the entire session, including old continuations. */
+export function updateSessionProject(sessionId, project) {
+  withFileMutex(MUTEX, () => {
+    const jobs = new Map(historyIndex().jobs);
+    let changed = false;
+    for (const [id, record] of jobs) {
+      if (record.sessionId !== sessionId) continue;
+      jobs.set(id, { ...record, project });
+      changed = true;
+    }
+    if (changed) rewriteHistory(jobs);
+  });
+}
+
+const TEXT_COLUMNS = ['title', 'task', 'result', 'error', 'model', 'tier', 'effort', 'status', 'source', 'backend', 'profile'];
 function normalizeTextColumns(rec) {
   // Old records may contain arrays/objects in text columns (the empty-object
   // task once crashed React with error #31). Normalize on read as well as write.
@@ -158,44 +175,63 @@ function normalizeTextColumns(rec) {
   return rec;
 }
 
-/** Newest first, filtered and paged. */
-export function readHistory({ limit = 100, offset = 0, tier, status, source } = {}) {
+function projectName(record) {
+  return record.project?.title || record.project?.path || record.cwd || 'unknown';
+}
+
+function localDay(time) {
+  if (!Number.isFinite(time)) return 'unknown';
+  const date = new Date(time);
+  return new Date(time - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
+/** Filter the full dataset once, then derive the page and its aggregates. */
+export function readHistory({ limit = 100, offset = 0, tier, status, source, q, project, model, from, to, sessionId, includeStats = false } = {}) {
+  const query = q?.trim().toLowerCase();
+  const start = Date.parse(from);
+  const end = Date.parse(to);
   const records = [];
-  for (const line of lines() ?? []) {
-    let rec;
-    try { rec = JSON.parse(line); } catch { continue; }
-    if (!rec?.id || synthetic(rec)) continue;
+  for (const rec of historyIndex().jobs.values()) {
     if (tier && rec.tier !== tier) continue;
     if (status && rec.status !== status) continue;
     if (source && rec.source !== source) continue;
-    records.push(normalizeTextColumns(rec));
+    if (project && projectName(rec) !== project) continue;
+    if (model && (rec.model || 'unknown') !== model) continue;
+    if (sessionId && rec.sessionId !== sessionId) continue;
+    if (from && !(Date.parse(rec.startedAt) >= start)) continue;
+    if (to && !(Date.parse(rec.startedAt) < end)) continue;
+    if (query && ![rec.title, rec.id, rec.sessionId, rec.task, rec.cwd, projectName(rec), rec.model]
+      .some((value) => value?.toLowerCase().includes(query))) continue;
+    records.push(rec);
   }
-  records.reverse();
+  if (sessionId) records.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+  else records.reverse();
   const page = records.slice(Math.max(0, offset), Math.max(0, offset) + Math.max(1, limit));
-  return { records: page, total: records.length };
+  return { records: structuredClone(page), total: records.length, ...(includeStats ? { stats: aggregate(records) } : {}) };
 }
 
-/**
- * One persisted record by job id, newest match first, or null. Used to
- * continue a job the current hub process no longer holds in memory: after a
- * restart (or once pruneSettled drops an old row) the id is still durable in
- * history.jsonl, so its workspace and DSH session id remain reachable.
- */
 export function readHistoryRecord(id) {
-  if (typeof id !== 'string' || id === '') return null;
-  const all = lines() ?? [];
-  for (let i = all.length - 1; i >= 0; i--) {
-    let rec;
-    try { rec = JSON.parse(all[i]); } catch { continue; }
-    if (!rec || rec.id !== id || synthetic(rec)) continue;
-    return normalizeTextColumns(rec);
-  }
-  return null;
+  return structuredClone(historyIndex().jobs.get(id) ?? null);
 }
 
-/** Aggregates over the filtered set (all of it, not just the page). */
 export function historyStats(filter = {}) {
-  const { records } = readHistory({ ...filter, limit: 100000, offset: 0 });
+  return readHistory({ ...filter, limit: 1, includeStats: true }).stats;
+}
+
+function addGroup(groups, key, rec) {
+  let group = groups.get(key);
+  if (!group) {
+    group = { key, total: 0, done: 0, failed: 0, tokens: { input: 0, output: 0, reasoning: 0 } };
+    groups.set(key, group);
+  }
+  group.total++;
+  if (rec.status === 'done') group.done++;
+  if (rec.status === 'failed') group.failed++;
+  for (const field of Object.keys(group.tokens)) group.tokens[field] += Number(rec.tokens?.[field]) || 0;
+}
+
+function aggregate(records) {
+  const byModel = new Map(), byProject = new Map(), byDay = new Map();
   let done = 0;
   let failed = 0;
   let cancelled = 0;
@@ -209,6 +245,9 @@ export function historyStats(filter = {}) {
     const start = Date.parse(rec.startedAt ?? '');
     const end = Date.parse(rec.endedAt ?? '');
     if (Number.isFinite(start) && Number.isFinite(end) && end >= start) { durationMs += end - start; timed += 1; }
+    addGroup(byProject, projectName(rec), rec);
+    addGroup(byModel, rec.model || 'unknown', rec);
+    addGroup(byDay, localDay(start), rec);
     const tier = rec.tier ?? 'unknown';
     byTier[tier] = (byTier[tier] ?? 0) + 1;
   }
@@ -219,6 +258,9 @@ export function historyStats(filter = {}) {
     cancelled,
     avgSeconds: timed === 0 ? 0 : Math.round(durationMs / timed / 1000),
     byTier,
+    byModel: [...byModel.values()],
+    byProject: [...byProject.values()],
+    byDay: [...byDay.values()].sort((a, b) => b.key.localeCompare(a.key)),
   };
 }
 

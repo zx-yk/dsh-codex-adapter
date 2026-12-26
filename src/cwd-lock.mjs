@@ -1,13 +1,7 @@
 // Advisory per-cwd concurrency lock (WPC9 guardrail 2).
 //
-// Real incident (2026-08-2x): two workers writing the same repo at once left
-// another process reading a half-written file (939 lines, unparseable). As
-// the backend matrix (hub / standalone / agy / grok / ...) grows, concurrent
-// same-repo workers stop being an edge case, so the dispatcher now REFUSES a
-// second running job for one cwd instead of queueing it: queueing would hide
-// the caller bug ("you should not have dispatched two writers at one repo")
-// behind a silent wait, and a second writer usually corrupts whatever the
-// first one is doing anyway.
+// A busy lock reports the current holder. The Hub can queue a request
+// until the owner releases it, or immediately return the conflict.
 //
 // Scope and lifetime:
 //   - Keyed by the canonical absolute path of the cwd — realpath when the
@@ -21,10 +15,10 @@
 //     (read-only fan-out over one repo is legitimate).
 //   - Released on every terminal path (done / failed / cancelled / timeout)
 //     through the job settle hooks: jobs.mjs startJob finally (standalone)
-//     and cli-workers settle (CLI). Hub jobs have no settle callback on the
-//     client, so their locks are released when a settled state is observed
-//     (hub.get after wait, dsh_worker_status purge, stale-check on acquire).
+//     and cli-workers settle (CLI). New Hub sessions own their locks directly.
+//     Older Hub versions rely on the MCP observing a settled job.
 
+import { withFileMutex, pidAlive } from './file-mutex.mjs';
 import { resolve, join } from 'node:path';
 import { realpathSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync, openSync, closeSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -44,10 +38,6 @@ function lockPath(key) {
 function readLockFile(key) {
   try { const raw = JSON.parse(readFileSync(lockPath(key), 'utf8')); return raw && typeof raw === 'object' ? raw : null; }
   catch { return null; }
-}
-function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (err) { return err?.code === 'EPERM'; }
 }
 function staleHolder(key) {
   let raw;
@@ -69,41 +59,7 @@ function staleHolder(key) {
 function writeLockFile(key, holder) {
   try { mkdirSync(LOCK_DIR, { recursive: true }); writeFileSync(lockPath(key), JSON.stringify(holder)); } catch { /* disk lock best-effort */ }
 }
-/** Synchronous sleep: acquireCwdLock is sync, so it cannot await a mutex. */
-function sleepSync(ms) {
-  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* no SAB: busy spin below */ }
-}
-
-/**
- * Run fn while holding the lock-directory mutex, or after a bounded wait when
- * another process holds it. Best effort by design: a directory that cannot be
- * locked must not turn a dispatch into a hang, and the per-key 'wx' create is
- * still atomic on its own.
- */
-function withDirMutex(fn) {
-  mkdirSync(LOCK_DIR, { recursive: true });
-  let held = false;
-  const deadline = Date.now() + 5000;
-  for (;;) {
-    try {
-      const fd = openSync(MUTEX, 'wx');
-      try { writeFileSync(fd, String(process.pid)); } finally { closeSync(fd); }
-      held = true;
-      break;
-    } catch (err) {
-      if (err?.code !== 'EEXIST') break; // cannot lock: proceed unlocked
-      let stale = false;
-      let holderPid = NaN;
-      try { holderPid = Number(readFileSync(MUTEX, 'utf8').trim()); } catch { /* unreadable */ }
-      if (Number.isInteger(holderPid) && holderPid > 0) stale = !pidAlive(holderPid);
-      else { try { stale = Date.now() - statSync(MUTEX).mtimeMs > 5000; } catch { stale = true; } }
-      if (stale) { try { unlinkSync(MUTEX); } catch {} continue; }
-      if (Date.now() >= deadline) break;
-      sleepSync(15);
-    }
-  }
-  try { return fn(); } finally { if (held) { try { unlinkSync(MUTEX); } catch {} } }
-}
+const withDirMutex = fn => withFileMutex(MUTEX, fn);
 
 /**
  * A live lock file, other than this key's own, whose cwd overlaps key.
@@ -132,7 +88,7 @@ function overlappingDiskHolder(key) {
 }
 
 function canContinue(existing, key, continueFrom) {
-  return !!continueFrom && existing?.mode === 'hub' && existing.cwd === key && existing.jobId === continueFrom;
+  return !!continueFrom && (existing?.mode === 'hub' || existing?.mode === 'hub-host') && existing.cwd === key && existing.jobId === continueFrom;
 }
 
 function acquireDiskLock(key, holder, continueFrom) {
@@ -264,12 +220,12 @@ export function updateCwdLockHolder({ cwd, jobId }) {
   if (holder) { holder.jobId = jobId; writeLockFile(key, holder); }
 }
 
-/** Release whichever lock the given job holds (idempotent). */
+/** Release an MCP-owned lock. Only the Hub knows when its own runtime is idle. */
 export function releaseCwdLockByJobId(jobId) {
   if (!jobId) return false;
   let found = false;
   for (const [key, holder] of locks) {
-    if (holder.jobId === jobId) { locks.delete(key); found = true; }
+    if (holder.jobId === jobId && holder.mode !== 'hub-host') { locks.delete(key); found = true; }
   }
   // The check and unlink must not straddle another process's handoff.
   try {
@@ -280,7 +236,7 @@ export function releaseCwdLockByJobId(jobId) {
         // A corrupt lock file must not abort the scan.
         let raw;
         try { raw = JSON.parse(readFileSync(path, 'utf8')); } catch { continue; }
-        if (raw?.jobId !== jobId) continue;
+        if (raw?.jobId !== jobId || raw.mode === 'hub-host') continue;
         try { unlinkSync(path); }
         catch (e) { if (e?.code !== 'ENOENT') try { rmSync(path, { force: true }); } catch {} }
         found = true;

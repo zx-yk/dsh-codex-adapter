@@ -205,6 +205,8 @@ export const GLOBAL_CONFIG_DEFAULTS = {
   project_mode: 'single',
   project_name: 'Codex Tasks',
   project_path: '',
+  queue_if_busy: true,
+  notify_jobs: true,
   default_timeout_seconds: 1800,
   // Hub jobs are failed when the session emits no event for this long; a
   // tool path that awaits forever must not hold a workspace indefinitely.
@@ -313,6 +315,7 @@ export function applyGlobalConfigPatch(current, patch) {
     caps_ttl_seconds: [1, 86_400],
   };
   const shapes = {
+    queue_if_busy: 'boolean', notify_jobs: 'boolean',
     custom_providers: 'array', extra_models: 'object', upstream_caps: 'object',
     enabled: 'boolean', escalate_on_failure: 'boolean', flash_auto: 'boolean', pro_auto: 'boolean', codex_global_mcp: 'boolean',
   };

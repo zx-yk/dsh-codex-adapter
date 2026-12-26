@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> • 目前外掛程式版本: <code data-adapter-version>0.2.38</code> • 測試版本 DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> • 目前外掛程式版本: <code data-adapter-version>0.2.39</code> • 測試版本 DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -58,7 +58,7 @@ Worker 在 Claude Code / Codex / Antigravity / Grok 中顯示為一般 subagent 
 
 ### 🏛️ 主機內 DSH 工作階段
 
-安裝束進 DSH 設定檔後，每個 worker 都是一級 DSH 工作階段：在 Web UI 中可見，按工作目錄分組，掛載您為每個 tier 選擇的 Agent 預設。不執行 DSH 時，分派會回落到獨立 DSH runtime，因此 CI 和無頭環境仍能工作。
+Hub 會為每個 worker 建立獨立的 DSH 工作階段，並套用所選層級的預設。新的工作階段預設集中在 `Codex Tasks` 專案。檔案操作與目錄鎖仍使用各任務指定的工作目錄。
 
 </td>
 <td width="50%">
@@ -74,7 +74,7 @@ DSH 的模型是純文字。`describe_image` 現在只要有 key 就優先使用
 
 ### 🛡️ 分派護欄
 
-每次分派在真正拉起任何東西之前都會先過檢查。worker→worker 巢狀被限制在 origin chain 深度 3，環會被拒絕；workspace 已被執行中的任務持有時，第二個 worker 會被拒絕並附上持有者資訊 — 從不靜默排隊。拒絕是可讀的錯誤：等待或重新界定範圍，而不是繞過。
+worker 之間的呼叫預設最多可巢狀三層，系統會拒絕循環呼叫。工作目錄忙碌時，Hub 會自動將後續寫入任務排入佇列。您可以在面板查看等候順序。
 
 </td>
 <td width="50%">
@@ -110,7 +110,7 @@ Claude Code / Codex / Antigravity / Grok（協調器，保留自己的模型）
   └─ ds-flash / ds-pro  ← 原生 subagent 殼層（進度顯示在主機的工作 UI）
        └─ MCP: dsh_run_worker(tier, effort, cwd, worker=)
             ├─ worker="agy"/"grok" → 由該外部 CLI 執行任務（顯式 opt-in）
-            ├─ hub 可達 → DSH 內工作階段（在 Web UI 中可見，按 cwd 分組）
+            ├─ Hub 可連線 → DSH 工作階段預設歸入同一個專案
             └─ 其他     → dsh-jsonrpc-agent runtime (worker.cordis.yml)
                  └─ DeepSeek V4 Flash / Pro（DSH SDK，事件流 → 進度和代幣統計）
 ```
@@ -373,10 +373,10 @@ node src/install/cli.mjs grok
 
 ## 分派護欄
 
-每次分派在真正拉起任何東西之前都會先過檢查 — 拒絕是可讀的錯誤，從不靜默排隊：
+舊版 Hub、獨立執行的 worker 和外部 CLI 在工作目錄衝突時，會直接拒絕新的寫入任務。
 
 - **Origin chain**：每次分派都會往 worker→worker origin chain 上追加一跳。巢狀超過上限（`origin_depth_limit`，預設 3）會被拒絕；環（同一個 backend + cwd 在鏈上出現兩次）也會被拒絕 — 這是阻止 worker 遞迴自我放大的護欄。
-- **cwd 建議鎖**：一個 workspace 同時只允許一個執行中的 worker。第二個分派會帶著持有者的工作 id、backend 與開始時間被拒絕 — 等它結束、用 `dsh_worker_cancel` 取消它，或傳 `allow_concurrent_cwd: true`（僅限唯讀任務）。（現在需要 role: "reviewer"，僅限 hub 模式）
+- **寫入佇列**　Hub 預設會讓後續寫入任務排隊，等工作目錄釋出後再執行。若希望衝突時立即拒絕，請傳入 `queue_if_busy: false`。`allow_concurrent_cwd: true` 僅適用於 Hub 模式的唯讀任務，必須同時指定 `role: "reviewer"`。
 
 ## 分派手冊（playbook）
 
@@ -448,7 +448,7 @@ node src/install/cli.mjs grok
 此套件也是有效的 DSH 束（`dsh.bundle` + `cordis.patch.yml`）。使用 `dsh plugin add dsh-adapter` 安裝進 DSH Web 設定檔後：
 
 - **Worker 工作階段成為一級公民**：在 DSH 主機中作為一級工作階段執行（`agents.create` + 每工作階段模型/effort 瀑布 + 預設預設），出現在 Web UI 工作階段列表中，可隨時開啟以檢視完整執行
-- **按工作目錄組織**：在 Web UI 中按 cwd 管理 worker 工作階段
+- **工作階段分組**　設定 `project_mode: "per-cwd"` 即可依工作目錄分別建立專案。既有工作階段會保留在原專案中。[瞭解 worker 工作階段](./docs/WORKER_SESSIONS.md)
 - **Loopback API**：
   - `POST/GET /_dsh/dsh-adapter/jobs`：生成工作、列出、長時間輪詢結果、取消
   - `GET /_dsh/dsh-adapter/ping`：健康檢查（MCP shim 使用此來檢測 hub 是否執行）

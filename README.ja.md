@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 現行プラグインリリース: <code data-adapter-version>0.2.38</code> &middot; 動作確認済み DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 現行プラグインリリース: <code data-adapter-version>0.2.39</code> &middot; 動作確認済み DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -58,7 +58,7 @@ worker は Claude Code / Codex / Antigravity / Grok 上で通常の subagent と
 
 ### 🏛️ ホスト内 DSH セッション
 
-bundle を DSH プロファイルにインストールすると、各 worker は第一級の DSH セッションになります。Web UI に表示され、作業ディレクトリごとにグループ化され、tier ごとに選択した Agent プリセットでマウントされます。DSH が起動していない場合、ディスパッチは standalone DSH ランタイムにフォールバックするため、CI やヘッドレス環境でも動作します。
+Hub の各 worker は、選択した tier のプリセットで専用の DSH セッションを開始します。新しいセッションは既定で `Codex Tasks` プロジェクトにまとまります。ファイル操作とロックには各タスクの作業ディレクトリを使います。
 
 </td>
 <td width="50%">
@@ -74,7 +74,7 @@ DSH のモデルはテキストのみです。`describe_image` は、キーが�
 
 ### 🛡️ ディスパッチガードレール
  
- すべてのディスパッチは、何かが起動する前にチェックされます。worker→worker のネスティングは origin-chain の深さ 3 で上限が設定され、循環は拒否されます。別のジョブがすでに保持しているワークスペースへの 2 つ目の worker は、保持者の情報とともに拒否されます — 黙ってキューに入ることは決してありません。拒否は読みやすいエラーです: 待つか、スコープを組み直してください。迂回しないでください。
+worker の呼び出しは既定で 3 階層までです。循環する呼び出しは拒否されます。作業ディレクトリが使用中の場合、Hub は後続の書き込みタスクをキューに入れます。パネルで順番を確認できます。
  
  </td>
  <td width="50%">
@@ -110,7 +110,7 @@ Claude Code / Codex / Antigravity / Grok (orchestrator, keeps its own model)
   └─ ds-flash / ds-pro  ← native subagent shell (progress shows in the host's task UI)
        └─ MCP: dsh_run_worker(tier, effort, cwd, worker=)
             ├─ worker="agy"/"grok" → that external CLI runs the task (explicit opt-in)
-            ├─ hub reachable → session inside DSH (visible in the Web UI, grouped by cwd)
+            ├─ Hub に接続可能 → 既定では共通プロジェクト内の DSH セッション
             └─ otherwise     → dsh-jsonrpc-agent runtime (worker.cordis.yml)
                  └─ DeepSeek V4 Flash / Pro (DSH SDK, event stream → progress and token stats)
 ```
@@ -373,10 +373,10 @@ node src/install/cli.mjs grok
 
 ## ディスパッチガードレール
 
-すべてのディスパッチは、何かが起動する前にチェックされます — 拒否は読みやすいエラーであり、黙ってキューに入ることは決してありません:
+旧版の Hub、スタンドアロンの worker、外部 CLI では、作業ディレクトリが競合すると書き込みタスクが直ちに拒否されます。
 
 - **Origin chain**: 各ディスパッチは worker→worker の origin chain に 1 ホップを追加します。上限 (`origin_depth_limit`、デフォルト 3) より深いネスティングは拒否され、循環 (同じ backend + cwd が 2 回出現すること) も同様です — 再帰的な worker の自己増幅を止めるガードです。
-- **cwd アドバイザリロック**: ワークスペースごとに実行中の worker は 1 つです。保持されているワークスペースへの 2 つ目のディスパッチは、保持者のジョブ id、backend、開始時刻とともに拒否されます — それが落ち着くまで待つか、`dsh_worker_cancel` でキャンセルするか、`allow_concurrent_cwd: true` を渡してください (読み取り専用タスクのみ)。 (role: "reviewer" が必要、ハブモードのみ)
+- **書き込みの順番**　Hub は既定で、作業ディレクトリが空くまで後続の書き込みタスクを待機させます。競合時にすぐ拒否するには `queue_if_busy: false` を指定します。`allow_concurrent_cwd: true` は Hub モードで `role: "reviewer"` を指定した読み取り専用タスクに限り使用できます。
 
 ## ディスパッチプレイブック
 
@@ -448,7 +448,7 @@ node src/install/cli.mjs grok
 このパッケージは有効な DSH bundle (`dsh.bundle` + `cordis.patch.yml`) でもあります。`dsh plugin add dsh-adapter` で DSH Web プロファイルにインストールすると:
 
 - **worker セッションが第一級市民になります**: DSH ホスト内で第一級セッションとして実行され (`agents.create` + セッションごとの model/effort フォールバック + デフォルトプリセット)、Web UI のセッション一覧に表示され、いつでも開いて実行の全容を確認できます
-- **作業ディレクトリごとに整理**: Web UI で worker セッションを cwd ごとに管理できます
+- **セッションの整理**　`project_mode: "per-cwd"` を指定すると、新しいセッションを作業ディレクトリ別にまとめられます。既存のセッションは元のプロジェクトに残ります。[worker セッションの詳細](./docs/WORKER_SESSIONS.md)
 - **ループバック API**:
   - `POST/GET /_dsh/dsh-adapter/jobs`: タスクの起動、一覧、結果のロングポーリング、キャンセル
   - `GET /_dsh/dsh-adapter/ping`: ヘルスチェック (MCP shim が hub の稼働検知に使用)

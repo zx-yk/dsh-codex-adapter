@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Phiên bản plugin hiện tại: <code data-adapter-version>0.2.38</code> &middot; Đã kiểm thử với DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Phiên bản plugin hiện tại: <code data-adapter-version>0.2.39</code> &middot; Đã kiểm thử với DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -58,7 +58,7 @@ Workers xuất hiện như các subagent thông thường trong Claude Code / Co
 
 ### 🏛️ Phiên DSH Trong Host
 
-Với bundle được cài trong một DSH profile, mỗi worker là một phiên DSH first-class: hiển thị trong Web UI, được nhóm theo thư mục làm việc, gắn preset Agent mà bạn chọn theo từng tier. Khi DSH không chạy, việc điều phối rơi về một DSH runtime standalone, nên CI và môi trường headless vẫn hoạt động.
+Mỗi worker trong Hub có một phiên DSH riêng với cấu hình đặt sẵn của cấp đã chọn. Theo mặc định, các phiên mới được gom vào dự án `Codex Tasks`. Các thao tác với tệp và việc khóa thư mục vẫn dùng thư mục làm việc của từng tác vụ.
 
 </td>
 <td width="50%">
@@ -74,7 +74,7 @@ Các model của DSH chỉ xử lý văn bản. `describe_image` giờ ưu tiên
 
 ### 🛡️ Guardrail Điều phối
 
-Mọi lần điều phối đều được kiểm tra trước khi bất cứ thứ gì được khởi tạo. Việc lồng worker→worker bị giới hạn ở độ sâu origin-chain 3 và các vòng lặp bị từ chối; worker thứ hai trên một workspace mà job khác đang giữ sẽ bị từ chối kèm thông tin người giữ — không bao giờ âm thầm xếp hàng. Các lời từ chối là lỗi có thể đọc được: hãy chờ hoặc thu hẹp phạm vi, đừng lách qua.
+Theo mặc định, các worker có thể gọi lồng nhau tối đa ba cấp. Hệ thống từ chối các lời gọi tạo vòng lặp. Nếu thư mục làm việc đang bận, Hub đưa các tác vụ ghi tiếp theo vào hàng đợi. Bạn có thể xem vị trí của từng tác vụ trên bảng điều khiển.
 
 </td>
 <td width="50%">
@@ -110,7 +110,7 @@ Claude Code / Codex / Antigravity / Grok (orchestrator, keeps its own model)
   └─ ds-flash / ds-pro  ← native subagent shell (progress shows in the host's task UI)
        └─ MCP: dsh_run_worker(tier, effort, cwd, worker=)
             ├─ worker="agy"/"grok" → that external CLI runs the task (explicit opt-in)
-            ├─ hub reachable → session inside DSH (visible in the Web UI, grouped by cwd)
+            ├─ Kết nối được Hub → phiên DSH trong dự án chung theo mặc định
             └─ otherwise     → dsh-jsonrpc-agent runtime (worker.cordis.yml)
                  └─ DeepSeek V4 Flash / Pro (DSH SDK, event stream → progress and token stats)
 ```
@@ -375,10 +375,10 @@ Tiến trình đồng thời được phản chiếu vào `~/.config/dsh-adapter
 
 ## Guardrail điều phối
 
-Mọi lần điều phối đều được kiểm tra trước khi bất cứ thứ gì được khởi tạo — các lời từ chối là lỗi có thể đọc được, không bao giờ là hàng đợi âm thầm:
+Các phiên bản Hub cũ, worker chạy độc lập và CLI bên ngoài từ chối ngay tác vụ ghi khi có xung đột thư mục.
 
 - **Origin chain**: Mỗi lần điều phối thêm một hop vào origin chain worker→worker. Việc lồng sâu hơn giới hạn (`origin_depth_limit`, mặc định 3) bị từ chối, và mọi vòng lặp cũng vậy (cùng backend + cwd xuất hiện hai lần) — lớp bảo vệ chặn việc worker tự khuếch đại đệ quy.
-- **cwd advisory lock**: một worker đang chạy cho mỗi workspace. Lần điều phối thứ hai vào workspace đang bị giữ bị từ chối kèm job id, backend và thời gian bắt đầu của người giữ — hãy chờ nó xong, hủy bằng `dsh_worker_cancel`, hoặc truyền `allow_concurrent_cwd: true` (chỉ cho tác vụ chỉ đọc). (nay yêu cầu role: "reviewer", chỉ chế độ hub)
+- **Hàng đợi tác vụ ghi.** Theo mặc định, Hub xếp các tác vụ ghi vào hàng đợi cho đến khi thư mục trống. Đặt `queue_if_busy: false` để từ chối ngay khi có xung đột. Chỉ dùng `allow_concurrent_cwd: true` cho tác vụ chỉ đọc ở chế độ Hub với `role: "reviewer"`.
 
 ## Playbook điều phối
 
@@ -450,7 +450,7 @@ Hai cách tích hợp:
 Gói này cũng là một DSH bundle hợp lệ (`dsh.bundle` + `cordis.patch.yml`). Sau khi cài vào DSH Web profile bằng `dsh plugin add dsh-adapter`:
 
 - **Các phiên worker trở thành công dân hạng nhất**: chạy như các phiên first-class trong DSH host (`agents.create` + waterfall model/effort theo từng phiên + preset mặc định), xuất hiện trong danh sách phiên của Web UI, có thể mở bất cứ lúc nào để xem toàn bộ quá trình thực thi
-- **Sắp xếp theo thư mục làm việc**: quản lý các phiên worker theo cwd trong Web UI
+- **Nhóm phiên.** Dùng `project_mode: "per-cwd"` để nhóm các phiên mới theo thư mục làm việc. Các phiên hiện có vẫn thuộc dự án ban đầu. [Hướng dẫn về phiên worker](./docs/WORKER_SESSIONS.md)
 - **Loopback API**:
   - `POST/GET /_dsh/dsh-adapter/jobs`: tạo tác vụ, liệt kê, long-poll kết quả, hủy
   - `GET /_dsh/dsh-adapter/ping`: kiểm tra sức khỏe (MCP shim dùng nó để phát hiện hub có đang chạy không)

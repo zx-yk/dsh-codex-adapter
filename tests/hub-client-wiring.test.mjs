@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hub } from '../src/hub-client.mjs';
+import { hub, hubAvailable, hubManagesCwdLocks } from '../src/hub-client.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const server = readFileSync(join(root, 'src/server.mjs'), 'utf8');
@@ -16,6 +16,33 @@ test('every hub method called by the server exists on the hub client', () => {
   const refs = [...new Set([...server.matchAll(/\bhub\.([A-Za-z0-9_]+)\s*\(/g)].map((m) => m[1]))];
   const missing = refs.filter((name) => typeof hub[name] !== 'function');
   assert.deepEqual(missing, []);
+});
+
+test('a cached workspace-lock capability follows the hub address and expires', async (t) => {
+  const saved = process.env.DSHPLUGIN_ADAPTER_HUB;
+  t.after(() => {
+    if (saved === undefined) delete process.env.DSHPLUGIN_ADAPTER_HUB;
+    else process.env.DSHPLUGIN_ADAPTER_HUB = saved;
+  });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  let managed = true;
+  const probe = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    service: 'dsh-adapter-hub', manages_cwd_locks: managed,
+  }));
+  process.env.DSHPLUGIN_ADAPTER_HUB = 'http://127.0.0.1:45201';
+  assert.equal(await hubAvailable(), true);
+  assert.equal(hubManagesCwdLocks(), true);
+  process.env.DSHPLUGIN_ADAPTER_HUB = 'http://127.0.0.1:45202';
+  assert.equal(hubManagesCwdLocks(), false);
+  managed = false;
+  assert.equal(await hubAvailable(), true);
+  assert.equal(hubManagesCwdLocks(), false);
+  managed = true;
+  now += 10_001;
+  assert.equal(await hubAvailable(), true);
+  assert.equal(hubManagesCwdLocks(), true);
+  assert.equal(probe.mock.callCount(), 3);
 });
 
 test('scheduleToggle posts to the enable or disable route', async () => {

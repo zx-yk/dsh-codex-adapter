@@ -62,7 +62,10 @@ test('dsh_worker_continue falls back to history when the hub no longer knows the
   assert.equal(out.id, 'hub-new');
   assert.equal(out.continued_from, 'hub-old');
   assert.equal(out.sessionId, 's-old');
-  assert.deepEqual(continueBodies, [{ text: 'next', timeout_seconds: 30 }]);
+  assert.equal(continueBodies.length, 1);
+  const { idempotency_key, ...body } = continueBodies[0];
+  assert.match(idempotency_key, /^continue-/);
+  assert.deepEqual(body, { text: 'next', timeout_seconds: 30 });
   // The cwd lock now belongs to the continuation, not the historical id.
   const locks = (await call('dsh_worker_status')).filter((j) => j.kind === 'cwd-lock');
   assert.equal(locks.length, 1);

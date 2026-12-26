@@ -26,6 +26,23 @@ test('an ambiguous 500 is recoverable but not blindly retryable', () => {
   assert.equal(info.retryable, false);
 });
 
+test('only connection failures or an explicit rejection prove the hub did not accept the job', () => {
+  for (const code of ['ECONNRESET', 'UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT', 'ETIMEDOUT', undefined]) {
+    const info = classifyHubError(Object.assign(new Error('fetch failed'), { cause: { code } }));
+    assert.equal(info.retryable, false);
+    assert.equal(info.rejected, false);
+  }
+  for (const status of [200, 408, 500, 503]) {
+    const err = Object.assign(new Error('network error 401 in job output'), { status });
+    assert.equal(classifyHubError(err).rejected, false);
+    assert.equal(dispatchFailure(err).retryable, false);
+  }
+  assert.equal(classifyHubError({ status: 409 }).rejected, true);
+  const lostPoll = dispatchFailure({ code: 'ECONNREFUSED' }, { jobId: 'hub-known' });
+  assert.equal(lostPoll.retryable, false);
+  assert.match(lostPoll.hint, /dsh_worker_result/);
+});
+
 test('dispatchFailure guides a safe retry without a key and an idempotent retry with one', () => {
   const refused = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
   const a = dispatchFailure(refused);

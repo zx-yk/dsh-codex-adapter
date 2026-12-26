@@ -62,7 +62,10 @@ function clipTask(task, cap = 300) {
   return text.length > cap ? text.slice(0, cap) + '…' : text;
 }
 
+let progressTimer;
 export function publishStatus() {
+  clearTimeout(progressTimer);
+  progressTimer = undefined;
   // Standalone/CLI jobs live in this MCP process, not in the hub registry;
   // without this they never reach history.jsonl and the History tab silently
   // loses every job the user did not run through the hub.
@@ -74,7 +77,7 @@ export function publishStatus() {
   shard.publish([...jobs.values()].map((j) => ({
     id: j.id, tier: j.tier, model: j.model, provider: j.provider, effort: j.effort, status: j.status, source: j.source,
     task: clipTask(j.task), cwd: j.cwd, turn: j.turn, step: j.step, toolCalls: j.toolCalls,
-    currentTool: j.currentTool, tokens: j.tokens,
+    currentTool: j.currentTool, tokens: j.tokens, error: j.error, stopReason: j.stopReason,
     backend: backendOf(j), profile: profileOf(j), mode: modeOf(j),
     liveness: j.liveness ?? null,
     // WPC10: last CLI stream event, so the panel can say how long a stalled
@@ -298,7 +301,7 @@ export async function startJob({ task, tier = 'flash', effort = 'max', cwd, maxT
         });
         return;
       }
-      publishStatus();
+      progressTimer ??= setTimeout(publishStatus, 150).unref();
     };
 
     if (Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0) {

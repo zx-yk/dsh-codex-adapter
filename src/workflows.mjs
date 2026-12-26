@@ -121,7 +121,7 @@ function normalizeTemplate(input) {
   return { name, steps };
 }
 
-export function createWorkflowStore({ file, now = () => new Date().toISOString(), dispatch, wait, cancel } = {}) {
+export function createWorkflowStore({ file, now = () => new Date().toISOString(), dispatch, wait, cancel, findJob, responseWaitMs } = {}) {
   const state = { templates: [], runs: [], snapshots: {} };
   // Runs whose executeRun() is currently awaited -> cancellation flag and job id.
   const activeRuns = new Map();
@@ -138,6 +138,8 @@ export function createWorkflowStore({ file, now = () => new Date().toISOString()
       const data = JSON.parse(raw);
       if (Array.isArray(data?.templates)) state.templates = data.templates.filter((t) => t && typeof t === 'object' && typeof t.id === 'string');
       if (Array.isArray(data?.runs)) state.runs = data.runs.filter((r) => r && typeof r === 'object' && typeof r.id === 'string');
+      // A journal cannot restore an in-process waiter. Resume will reattach by job id.
+      for (const run of state.runs) if (run.status === 'running') run.status = 'interrupted';
       if (data?.snapshots && typeof data.snapshots === 'object' && !Array.isArray(data.snapshots)) state.snapshots = data.snapshots;
     } catch {
       // A corrupt file must not brick the store: start empty; the next save replaces it.
@@ -250,11 +252,37 @@ export function createWorkflowStore({ file, now = () => new Date().toISOString()
     return { template: clone(template), order, steps };
   }
 
+  function dispatchStep(run, step, def) {
+    step.status = 'running';
+    step.attempts += 1;
+    step.startedAt = stamp();
+    persist();
+    return dispatch({
+      ...def,
+      task: renderArgs(def.task, run.args),
+      ...(def.cwd !== undefined ? { cwd: renderArgs(def.cwd, run.args) } : {}),
+      runId: run.id,
+      stepId: step.id,
+      templateId: run.templateId,
+    }, step.worktree);
+  }
+
+  // HTTP callers can follow a long run by id while its executor continues in the hub.
+  async function launch(run) {
+    const completion = executeRun(run);
+    if (!responseWaitMs) return completion;
+    let timer;
+    try {
+      return await Promise.race([completion, new Promise(resolve => {
+        timer = setTimeout(() => resolve(clone(run)), responseWaitMs);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+
   async function executeRun(run) {
     ensureExecutors();
     const active = { cancelled: false, jobId: null };
     activeRuns.set(run.id, active);
-    const args = run.args && typeof run.args === 'object' ? run.args : {};
     const template = state.snapshots[run.id] ?? findTemplate(run.templateId);
     if (!template) {
       activeRuns.delete(run.id);
@@ -282,69 +310,51 @@ export function createWorkflowStore({ file, now = () => new Date().toISOString()
           continue;
         }
 
-        step.status = 'running';
-        step.attempts = (step.attempts ?? 0) + 1;
-        step.startedAt = stamp();
-        delete step.endedAt; delete step.result; delete step.error; delete step.jobId;
-        persist();
+        if (step.status !== 'running') {
+          try {
+            const job = await dispatchStep(run, step, def);
+            if (!job?.id) throw new Error('dispatch returned no job id');
+            step.jobId = job.id;
+            if (job.worktree) step.worktree = job.worktree;
+          } catch (err) {
+            if (active.cancelled) break;
+            step.status = 'failed';
+            step.error = errorText(err);
+            step.endedAt = stamp();
+            persist();
+            continue;
+          }
+          persist();
+          if (active.cancelled) {
+            // A cancellation during dispatch could not see the new id yet.
+            await cancelQuietly(step.jobId);
+            break;
+          }
+        }
 
-        // The resolved step is the dispatch spec; runId/stepId let the caller tag the worker job.
-        const spec = {
-          ...def,
-          task: renderArgs(def.task, args),
-          ...(def.cwd !== undefined ? { cwd: renderArgs(def.cwd, args) } : {}),
-          runId: run.id,
-          stepId: id,
-          templateId: run.templateId,
-        };
-
-        let job;
+        active.jobId = step.jobId;
+        let view;
         try {
-          job = await dispatch(spec);
+          if (!step.jobId) throw new Error('dispatch was interrupted before its job id was recorded');
+          // A long-poll timeout (including time spent in the queue) is not a worker failure.
+          do {
+            view = await wait(step.jobId, def.timeout_seconds);
+          } while (!active.cancelled && view?.status === 'running');
+          if (!view?.status) throw new Error(`no worker or history record found for ${step.jobId}`);
         } catch (err) {
-          if (active.cancelled) { step.status = 'skipped'; step.endedAt = stamp(); continue; }
-          step.status = 'failed';
+          if (active.cancelled) break;
+          // Leave this step attached. A later resume must not dispatch a duplicate.
+          run.status = 'interrupted';
           step.error = errorText(err);
-          step.endedAt = stamp();
           persist();
-          continue;
-        }
-        if (active.cancelled) {
-          // cancelRun ran while dispatch was in flight and could not see this job id yet.
-          await cancelQuietly(job?.id);
-          step.status = 'skipped';
-          step.endedAt = stamp();
-          continue;
-        }
-        if (!job || job.id === undefined || job.id === null) {
-          step.status = 'failed';
-          step.error = 'dispatch returned no job id';
-          step.endedAt = stamp();
-          persist();
-          continue;
-        }
-        step.jobId = job.id;
-        active.jobId = job.id;
-        persist();
-
-        let settled;
-        try {
-          settled = await wait(job.id, def.timeout_seconds);
-        } catch (err) {
-          active.jobId = null;
-          if (active.cancelled) { step.status = 'skipped'; step.endedAt = stamp(); continue; }
-          step.status = 'failed';
-          step.error = errorText(err);
-          step.endedAt = stamp();
-          persist();
-          continue;
+          return clone(run);
         }
         active.jobId = null;
         // cancelRun already marked this step skipped and the run cancelled; do not overwrite it.
         if (active.cancelled) break;
 
-        const view = settled ?? job;
-        const status = String(view?.status ?? '').toLowerCase();
+        const status = String(view.status).toLowerCase();
+        step.jobStatus = status;
         if (view?.result !== undefined) step.result = view.result;
         else if (view?.output !== undefined) step.result = view.output;
         step.endedAt = stamp();
@@ -355,7 +365,7 @@ export function createWorkflowStore({ file, now = () => new Date().toISOString()
           step.status = 'failed';
           step.error = view?.error !== undefined && view?.error !== null && view?.error !== ''
             ? errorText(view.error)
-            : `job ${job.id} ended with status ${status || 'unknown'}`;
+            : `job ${step.jobId} ended with status ${status}`;
         }
         persist();
       }
@@ -405,7 +415,7 @@ export function createWorkflowStore({ file, now = () => new Date().toISOString()
     state.snapshots[run.id] = clone(template);
     persist();
     if (awaiting) return clone(run);
-    return executeRun(run);
+    return launch(run);
   }
 
   async function approveRun(runId) {
@@ -417,29 +427,35 @@ export function createWorkflowStore({ file, now = () => new Date().toISOString()
     run.startedAt = stamp();
     delete run.endedAt;
     persist();
-    return executeRun(run);
+    return launch(run);
   }
 
   async function resumeRun(runId) {
     const run = findRun(runId);
     if (!run) throw new Error(`workflow run not found: ${runId}`);
-    if (run.status === 'running') throw new Error(`workflow run ${runId} is still running`);
+    if (activeRuns.has(runId)) throw new Error(`workflow run ${runId} is still running`);
     if (run.status === 'awaiting_approval') throw new Error(`workflow run ${runId} is awaiting approval; call approveRun first`);
     if (run.status === 'done') return clone(run);
     ensureExecutors();
-    let reset = 0;
     for (const step of run.steps) {
-      if (step.status !== 'failed' && step.status !== 'skipped') continue;
+      if (step.status === 'done') continue;
+      if (step.jobId && findJob) {
+        // Older journals could say "failed" solely because the wait call failed.
+        const status = findJob(step.jobId)?.status ?? step.jobStatus;
+        if (!['failed', 'cancelled', 'needs_input'].includes(status)) {
+          step.status = 'running';
+          delete step.error; delete step.endedAt;
+          continue;
+        }
+      } else if (step.status === 'running') continue;
       step.status = 'pending';
-      delete step.jobId; delete step.startedAt; delete step.endedAt; delete step.result; delete step.error;
-      reset += 1;
+      delete step.jobId; delete step.jobStatus; delete step.startedAt; delete step.endedAt; delete step.result; delete step.error;
     }
     run.status = 'running';
     run.startedAt = run.startedAt ?? stamp();
     delete run.endedAt;
     persist();
-    if (reset === 0 && run.steps.every((step) => step.status === 'done')) { run.status = 'done'; run.endedAt = stamp(); persist(); return clone(run); }
-    return executeRun(run);
+    return launch(run);
   }
 
   async function cancelRun(runId) {

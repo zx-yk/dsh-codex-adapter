@@ -1,83 +1,62 @@
-# Release checklist
+# Publishing a release
 
-This repository has **two independent release surfaces**. Doing one does not
-update the other:
+A release has three parts. The Git tag identifies the source, the GitHub Release carries the notes and installer, and npm serves the package name. The release command checks the installation against the checkout and compares the SHA-512 of both downloads with the tested archive.
 
-1. **Git tags** (`git push origin vX.Y.Z`) update the Tags page and the code.
-2. **GitHub Releases** (`https://github.com/zx-yk/dsh-codex-adapter/releases`)
-   are separate objects. They are created by
-   `.github/workflows/github-release.yml` on a tag push, or backfilled with
-   `npm run github:releases`.
+## Prepare and verify
 
-## Normal release
+Start from an up-to-date main branch with a clean checkout. Run these commands in the repository root, replacing X.Y.Z with the intended version.
 
 ```bash
-cd D:\\123\\pc-fix\\dsh-codex-adapter
-npm test
-npm run verify            # client + process-endpoint checks (all platforms)
-npm run verify:guardrails # recursion guard + cwd lock (Phases A/C run on Windows too)
-npm run build
-npm run smoke:pack
+git pull --ff-only origin main
+pnpm install --frozen-lockfile
 node scripts/bump-version.mjs X.Y.Z
-# bump-version rebuilds the bundle and rewrites every README badge; commit the generated files
-git add -A
-git commit -m "release: vX.Y.Z"
-git tag -a vX.Y.Z -m vX.Y.Z
+pnpm exec tsc --noEmit -p tsconfig.client.json
+pnpm run verify
+pnpm run verify:guardrails
+```
+
+The version command locates npm, checks the package and plugin manifests and the version marker in every README, then rebuilds both bundles. It restores the edited files and bundles if building fails. The MCP version is embedded from package.json during the build. The Hub reads its version when it loads.
+
+Write the Chinese release notes in `docs/releases/vX.Y.Z.md`. Describe the functional changes, upgrade steps and known limitations. Leave out personal information, machine paths, email addresses and author lines. Review the diff and commit the intended files including both bundles.
+
+```bash
+node scripts/release-local.mjs
+```
+
+This builds, runs the test suite and smoke tests, packs into `dist/`, installs the tarball in a temporary directory and compares the shipped files with the checkout. On Windows the fake POSIX agy executable is skipped. The real cwd lock, origin guard and MCP checks still run. To select a specific package manager, set `ADAPTER_PM` to `npm` or `pnpm`.
+
+Use the resulting archive for desktop testing. Check the reported runtime versions after restarting DSH and the MCP client. Send tasks to two directories and confirm both the sidebar grouping and their actual working directories. Verify a queue handoff and a continuation.
+
+## Publish the tested archive
+
+Push the tested commit to main first. Set `GH_TOKEN` or `GITHUB_TOKEN` with repository write access. Use an authenticated npm CLI or configure `NODE_AUTH_TOKEN` for npm. Keep credentials out of the repository and command arguments.
+
+```bash
 git push origin main
-git push origin vX.Y.Z
-npm publish --access public --tag latest
+node scripts/release-local.mjs --draft --tag --publish --tarball dist/zoraxylia-dsh-codex-adapter-X.Y.Z.tgz
 ```
 
-After the tag push, open **Actions → github-release** and confirm the run
-created `vX.Y.Z`. Do not stop at `npm publish`: npm, git tags and GitHub
-Releases are three different destinations.
+The command stages the verified archive in a GitHub draft, pushes the matching tag, publishes those bytes to npm, downloads the package for comparison, then makes the draft public and checks the public asset. If the command stops midway, rerun it with the same archive and commit. A matching release or package is reused. A different digest for the same version stops the release.
 
-## Release notes
+## Publish through Actions
 
-Every release ships a checked-in notes file at `docs/releases/vX.Y.Z.md`.
-The `github-release` workflow and `npm run github:releases` publish that file
-as the GitHub Release body when it exists, and fall back to the commit list
-otherwise.
+To delegate npm publishing to GitHub Actions, run the following after pushing main.
 
-Write the notes in Chinese for users:
-
-- Describe functional changes only: new features, behavior changes, fixes.
-- Do not mention any personal information: names, email addresses, handles,
-  machine-specific paths or local environment details.
-- Keep the changelog comparison link at the end.
-
-`tests/release-notes.test.mjs` rejects notes containing an email address, an
-author line, or a machine-specific path.
-
-## What bump-version and smoke-pack now guard
-
-`bump-version` rewrites the version in `package.json`, the plugin manifest,
-`src/server.mjs` **and every README** (15 files), matched through the stable
-`<code data-adapter-version>` marker rather than the localized "latest" label.
-`smoke-pack` fails when any shipped README's marker disagrees with
-`package.json`, so a translation can no longer keep advertising an older
-release (README.zh.md once said 0.1.22 while the package was at 0.2.8).
-
-`npm run verify:guardrails` drives the real origin guard, the real cwd lock
-and the real bundled server. On POSIX it also dispatches through a fake `agy`
-CLI (a shell script). Windows cannot spawn that double, so Phase B is skipped
-there with a printed notice while Phases A and C still run — on Windows the
-command is a passing gate, not an exit-2 stub. The fake-CLI dispatch paths
-remain POSIX-only and are covered on Windows by `tests/cli-workers.test.mjs`.
-See [KNOWN-ISSUES.md](./KNOWN-ISSUES.md).
-
-## Missing/backfilled releases
-
-```powershell
-$env:GH_TOKEN = "<PAT with Contents: write>"
-npm run github:releases
+```bash
+node scripts/release-local.mjs --draft --tag --tarball dist/zoraxylia-dsh-codex-adapter-X.Y.Z.tgz
+gh workflow run release.yml --ref vX.Y.Z -f publish=true
 ```
 
-The script creates a release for every `v*` tag that has none. It is safe to
-run again: existing releases are skipped.
+The manual `release.yml` workflow downloads the draft, verifies it in a fresh checkout, publishes it and checks both downloads. It defaults to verification only. For publishing, configure the npm trusted publisher for this workflow or a repository secret named `NPM_TOKEN`. The tag workflow `github-release.yml` leaves existing drafts intact. A plain tag push without a draft only creates a GitHub listing. Use the full release flow to attach the installer and publish to npm.
 
-## Why this file exists
+Verify the tag commit, GitHub asset and npm dist-tag after publication.
 
-A release was published to npm and tagged in git while the GitHub Releases page
-still showed an older version. That was not a failed push; it was a missed
-third surface. Future releases must verify all three.
+```bash
+git rev-list -n 1 vX.Y.Z
+gh release view vX.Y.Z --json isDraft,tagName,assets
+npm view @zoraxylia/dsh-codex-adapter@latest version dist.integrity
+```
+
+## Backfill old releases
+
+With `GH_TOKEN` set, `npm run github:releases` reads the notes for missing GitHub releases and leaves existing ones alone. It does not change npm.

@@ -106,6 +106,29 @@ export function shortPath(p: any): string {
   return '…' + s.slice(-33);
 }
 
+export function isQueued(job: any): boolean {
+  return job.status === 'running' && job.queued === true && job.originWriterAlive !== false;
+}
+
+export function isExecuting(job: any): boolean {
+  return job.status === 'running' && !job.queued && job.originWriterAlive !== false;
+}
+
+/** A short job can start and finish between polls. Ignore older jobs first seen
+ * after a reconnect, but still report transitions of jobs active at mount. */
+export function jobNoticeChanges(previous: Map<string, string> | null, jobs: any[], mountedAt: number) {
+  const statuses = new Map(previous);
+  const changed = [];
+  for (const job of jobs) {
+    const prior = previous?.get(job.id);
+    statuses.set(job.id, job.status);
+    if (!previous || prior === job.status) continue;
+    if (!prior && !(Date.parse(job.startedAt) >= mountedAt)) continue;
+    if (['done', 'failed', 'needs_input'].includes(job.status)) changed.push(job);
+  }
+  return { statuses, changed };
+}
+
 /** Multi-line rendering of an origin chain for tooltips (mirrors origin-guard formatChain). */
 export function chainText(chain: any): string {
   if (!Array.isArray(chain)) return '';
@@ -243,7 +266,7 @@ export function displayJobs(live: any[], ghosts: Record<string, GhostEntry>): an
 export function heldWorkspaces(rows: any[]): Array<{ cwd: string; jobs: any[] }> {
   const byCwd = new Map<string, any[]>();
   for (const j of rows ?? []) {
-    if (j?.status !== 'running' || !j.cwd) continue;
+    if (!j?.cwd || !isExecuting(j)) continue;
     const list = byCwd.get(j.cwd) ?? [];
     list.push(j);
     byCwd.set(j.cwd, list);
@@ -274,6 +297,7 @@ export function statusInfoOf(job: any, copy: any): { color: string; label: strin
     };
   }
   if (st === 'running') {
+    if (job.queued) return { color: '#a077d7', label: copy.statusQueued(job.queue_position), title: copy.queueWait(job.waiting_for) };
     // Hub jobs carry staleSeconds; a session that emits no event for two
     // minutes is worth flagging even before the watchdog fails it.
     if ((job.staleSeconds ?? 0) >= 120) {
@@ -297,6 +321,7 @@ export function statusInfoOf(job: any, copy: any): { color: string; label: strin
     return { color: '#4a9eff', label: copy.statusRunning, title: copy.statusTitle(st) };
   }
   if (st === 'done') return { color: '#3fb950', label: copy.statusDone, title: copy.statusTitle(st) };
+  if (st === 'failed' && job.stopReason === 'timeout') return { color: '#e5484d', label: copy.statusTimeout, title: job.error || copy.statusTimeout };
   if (st === 'needs_input') return { color: '#d29922', label: copy.statusNeedsInput, title: copy.statusNeedsInput };
   if (st === 'cancelled') return { color: '#f85149', label: copy.statusCancelled, title: copy.statusTitle(st) };
   return { color: '#f85149', label: copy.statusFailed, title: copy.statusTitle(st ?? '?') };
@@ -381,6 +406,7 @@ export function groupJobs(rows: any[]): Array<{ cwd: string | null; jobs: any[] 
   const sortJobs = (jobs: any[]) => jobs.sort((a, b) => {
     const d = rankOf(a) - rankOf(b);
     if (d !== 0) return d;
+    if (isQueued(a) || isQueued(b)) return (a.queue_position ?? 0) - (b.queue_position ?? 0);
     return +new Date(b.startedAt ?? 0) - +new Date(a.startedAt ?? 0);
   });
   const groups = [...byCwd.entries()]
@@ -400,9 +426,7 @@ export function finishedCountOf(jobs: any[]): number {
  * Primary source: kind:"cwd-lock" status entries (holder = jobId / backend /
  * mode / startedAt, as dsh_worker_status lists them). The panel's /jobs feed
  * does not carry those rows yet, so a running job row is the fallback
- * derivation — a running job occupying a cwd is exactly what the advisory
- * lock refuses a second dispatch for (the same view the deleted
- * held-workspaces card used).
+ * derivation. A queued job waits for that holder without taking a lock.
  */
 export function workspaceLocks(rows: any[]): Array<{ cwd: string; holder: any }> {
   const locks: Array<{ cwd: string; holder: any }> = [];
@@ -417,7 +441,7 @@ export function workspaceLocks(rows: any[]): Array<{ cwd: string; holder: any }>
       locks.push({ cwd: String(j.cwd), holder: j.holder });
       continue;
     }
-    if (j.status === 'running' || j.disposing === true) {
+    if (isExecuting(j) || j.disposing === true) {
       const key = `job:${j.cwd}:${j.id ?? ''}`;
       if (seen.has(key)) continue;
       seen.add(key);

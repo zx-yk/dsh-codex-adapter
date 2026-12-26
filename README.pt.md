@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Versão atual do plugin: <code data-adapter-version>0.2.38</code> &middot; Testado com DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Versão atual do plugin: <code data-adapter-version>0.2.39</code> &middot; Testado com DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -58,7 +58,7 @@ Workers aparecem como subagents regulares no Claude Code / Codex / Antigravity /
 
 ### 🏛️ Sessões DSH no Host
 
-Com o bundle instalado em um perfil DSH, cada worker é uma sessão DSH de primeira classe: visível na Web UI, agrupada por diretório de trabalho e montada com o preset de Agent que você escolhe por tier. Sem o DSH em execução, o despacho volta para um runtime DSH standalone, então ambientes CI e headless continuam funcionando.
+Cada worker do Hub tem sua própria sessão do DSH com a predefinição do nível escolhido. Por padrão, as novas sessões ficam no projeto `Codex Tasks`. As operações com arquivos e os bloqueios usam o diretório de trabalho de cada tarefa.
 
 </td>
 <td width="50%">
@@ -74,7 +74,7 @@ Os modelos do DSH são somente texto. `describe_image` agora prefere o modelo VL
 
 ### 🛡️ Proteções de Despacho
 
-Todo despacho é verificado antes de qualquer coisa ser iniciada. O aninhamento worker→worker é limitado à profundidade 3 da cadeia de origem e ciclos são recusados; um segundo worker em um workspace que outro job já detém é recusado com as informações do detentor — nunca enfileirado silenciosamente. Recusas são erros legíveis: espere ou ajuste o escopo; não contorne.
+Por padrão, as chamadas entre workers podem ter até três níveis de aninhamento. Ciclos são recusados. Se o diretório de trabalho estiver ocupado, o Hub coloca as próximas tarefas de escrita na fila. O painel mostra a posição de cada tarefa.
 
 </td>
 <td width="50%">
@@ -110,7 +110,7 @@ Claude Code / Codex / Antigravity / Grok (orchestrator, mantém o próprio model
   └─ ds-flash / ds-pro  ← shell de subagent nativo (o progresso aparece na UI de tarefas do host)
        └─ MCP: dsh_run_worker(tier, effort, cwd, worker=)
             ├─ worker="agy"/"grok" → essa CLI externa executa a tarefa (opt-in explícito)
-            ├─ hub acessível → sessão dentro do DSH (visível na Web UI, agrupada por cwd)
+            ├─ Hub acessível → sessão do DSH no projeto compartilhado por padrão
             └─ caso contrário → runtime dsh-jsonrpc-agent (worker.cordis.yml)
                  └─ DeepSeek V4 Flash / Pro (DSH SDK, event stream → progresso e estatísticas de tokens)
 ```
@@ -375,10 +375,10 @@ O progresso também é espelhado em `~/.config/dsh-adapter/status.d/` (um arquiv
 
 ## Proteções de despacho
 
-Todo despacho é verificado antes de qualquer coisa ser iniciada — recusas são erros legíveis, nunca filas silenciosas:
+Versões antigas do Hub, workers autônomos e CLIs externas recusam tarefas de escrita imediatamente em caso de conflito de diretórios.
 
 - **Cadeia de origem**: cada despacho acrescenta um salto à cadeia de origem worker→worker. Aninhamento mais profundo que o limite (`origin_depth_limit`, padrão 3) é recusado, assim como qualquer ciclo (o mesmo backend + cwd aparecendo duas vezes) — a proteção que impede a autoamplificação recursiva de workers.
-- **Bloqueio consultivo de cwd**: um worker em execução por workspace. Um segundo despacho para um workspace ocupado é recusado com o id do job detentor, o backend e a hora de início — espere ele terminar, cancele-o com `dsh_worker_cancel` ou passe `allow_concurrent_cwd: true` (apenas tarefas de somente leitura). (agora exige role: "reviewer", apenas no modo hub)
+- **Fila de escrita.** Por padrão, o Hub coloca as tarefas de escrita na fila até o diretório ficar livre. Use `queue_if_busy: false` para recusar a tarefa imediatamente em caso de conflito. A opção `allow_concurrent_cwd: true` só é válida para tarefas de leitura no modo Hub com `role: "reviewer"`.
 
 ## Playbook de despacho
 
@@ -450,7 +450,7 @@ Dois métodos de integração:
 Este pacote também é um bundle DSH válido (`dsh.bundle` + `cordis.patch.yml`). Após instalar no perfil do DSH Web com `dsh plugin add dsh-adapter`:
 
 - **Sessões de worker se tornam cidadãs de primeira classe**: são executadas como sessões de primeira classe no host DSH (`agents.create` + waterfall de model/effort por sessão + preset padrão), aparecem na lista de sessões da Web UI e podem ser abertas a qualquer momento para ver a execução completa
-- **Organize por diretório de trabalho**: gerencie sessões de worker por cwd na Web UI
+- **Agrupamento de sessões.** Use `project_mode: "per-cwd"` para agrupar novas sessões por diretório de trabalho. As sessões existentes permanecem no projeto original. [Guia de sessões dos workers](./docs/WORKER_SESSIONS.md)
 - **Loopback API**:
   - `POST/GET /_dsh/dsh-adapter/jobs`: cria tarefas, lista, faz long-poll de resultados e cancela
   - `GET /_dsh/dsh-adapter/ping`: verificação de saúde (o shim MCP usa isso para detectar se o hub está em execução)

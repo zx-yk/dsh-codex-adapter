@@ -14,6 +14,22 @@ export function historyStatItems(stats, copy) {
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
+export const HISTORY_PAGE_SIZE = 25;
+
+/** A calendar day ends at the following local midnight, including DST changes. */
+export function historyPath(filters, page) {
+  const search = new URLSearchParams({ limit: String(HISTORY_PAGE_SIZE), offset: String(page * HISTORY_PAGE_SIZE) });
+  for (const [key, value] of Object.entries(filters)) {
+    if (!value) continue;
+    if (key === 'from' || key === 'to') {
+      const day = new Date(value + 'T00:00:00');
+      if (key === 'to') day.setDate(day.getDate() + 1);
+      search.set(key, day.toISOString());
+    } else search.set(key, value);
+  }
+  return '/history?' + search;
+}
+
 /** "12s" / "1m05s" / "2h05m" — never an unbounded seconds count. */
 export function formatHistoryAvg(seconds) {
   const s = Math.max(0, Math.round(Number(seconds) || 0));
@@ -45,7 +61,7 @@ export function historyDayKey(iso) {
 export function groupHistoryByDay(rows) {
   const groups = new Map();
   for (const row of Array.isArray(rows) ? rows : []) {
-    const day = historyDayKey(row?.endedAt ?? row?.startedAt);
+    const day = historyDayKey(row?.startedAt ?? row?.endedAt);
     const list = groups.get(day);
     if (list) list.push(row);
     else groups.set(day, [row]);

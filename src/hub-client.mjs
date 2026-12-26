@@ -5,6 +5,7 @@
 import { readGlobalConfig } from './install/install.mjs';
 import { pluginEnv } from './plugin-env.mjs';
 import { readHubToken } from './hub-token.mjs';
+import { MCP_VERSION } from './runtime-version.mjs';
 
 /**
  * Resolved per call: DSH picks a fresh port on every launch and the hub URL is
@@ -25,20 +26,36 @@ function safeId(id) {
   return encodeURIComponent(value);
 }
 
+function probeCurrent(base) {
+  return lastProbe.base === base && Date.now() - lastProbe.at < (lastProbe.ok ? 10_000 : 1_000);
+}
+
 export async function hubAvailable() {
-  if (Date.now() - lastProbe.at < 10_000) return lastProbe.ok;
+  const base = apiBase();
+  if (probeCurrent(base)) return lastProbe.ok;
   try {
     const token = readHubToken();
-    const res = await fetch(`${apiBase()}/ping`, {
+    const res = await fetch(`${base}/ping`, {
       signal: AbortSignal.timeout(800),
-      ...(token ? { headers: { 'x-dsh-adapter-token': token } } : {}),
+      headers: {
+        'x-dsh-adapter-version': MCP_VERSION, 'x-dsh-adapter-pid': String(process.pid),
+        ...(token ? { 'x-dsh-adapter-token': token } : {}),
+      },
     });
     const body = await res.json();
-    lastProbe = { at: Date.now(), ok: res.ok && body?.service === 'dsh-adapter-hub' };
+    lastProbe = {
+      base, at: Date.now(), ok: res.ok && body?.service === 'dsh-adapter-hub',
+      managesCwdLocks: body?.manages_cwd_locks === true,
+    };
   } catch {
-    lastProbe = { at: Date.now(), ok: false };
+    lastProbe = { base, at: Date.now(), ok: false };
   }
   return lastProbe.ok;
+}
+
+// Only delegate locking to the same hub that advertised it during mode resolution.
+export function hubManagesCwdLocks() {
+  return lastProbe.ok && lastProbe.managesCwdLocks && probeCurrent(apiBase());
 }
 
 async function call(path, init) {
@@ -50,27 +67,25 @@ async function call(path, init) {
       ...(token ? { headers: { ...(init?.headers ?? {}), 'x-dsh-adapter-token': token } } : {}),
     });
   } catch (err) {
-    // Network-level failure: the hub was unreachable before any job could
-    // start, so the caller can retry safely. Tag it for the MCP server.
-    const e = new Error(String(err?.message ?? err));
-    e.code = err?.code ?? err?.cause?.code ?? 'HUB_UNREACHABLE';
-    e.hub_unreachable = true;
-    throw e;
+    // A socket reset may come AFTER the hub accepted a POST. Preserve the
+    // transport error so dispatch recovery can distinguish it from refusal.
+    lastProbe.at = 0;
+    throw err;
   }
+  if (res.status === 401) lastProbe.at = 0;
   const text = await res.text();
   let body;
   try { body = text === '' ? {} : JSON.parse(text); }
   catch {
     const e = new Error(`hub ${init?.method ?? 'GET'} ${path} → ${res.status} ${res.statusText}: ${text.slice(0, 200)}`);
     e.status = res.status;
-    // 401 = installation token stale (hub restarted); 404/5xx = ambiguous.
-    if (res.status === 401) e.hub_unreachable = true;
     throw e;
   }
   if (!res.ok || body.ok === false) {
     const e = new Error(body.error ?? `hub request failed (${res.status})`);
     e.status = res.status;
-    if (res.status === 401) e.hub_unreachable = true;
+    if (body.rejected_by) e.rejected_by = body.rejected_by;
+    if (body.holder) e.holder = body.holder;
     throw e;
   }
   return body;
@@ -95,7 +110,7 @@ export const hub = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(spec),
   }).then((b) => b.job),
-  list: () => call('/jobs').then((b) => b.jobs),
+  list: ({ summary = false } = {}) => call(summary ? '/jobs?summary=1' : '/jobs').then((b) => b.jobs),
   // The LLM routes the HOST has configured. Only the hub can answer this: the
   // MCP server is a separate process with no ctx.llm. Returns [] rather than
   // throwing when the hub is too old to serve the route, so a stale hub
@@ -133,9 +148,9 @@ export const hub = {
   // answers { available, diff } (or { available:false, reason }); never throws
   // for a job that simply produced no summary.
   diff: (id, index) => call(`/jobs/${safeId(id)}/diff?index=${Math.max(0, Number(index) || 0)}`),
-  continue: (id, text, timeoutSeconds) => call(`/jobs/${safeId(id)}/continue`, {
+  continue: (id, text, timeoutSeconds, options) => call(`/jobs/${safeId(id)}/continue`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text, ...(timeoutSeconds === undefined ? {} : { timeout_seconds: timeoutSeconds }) }),
+    body: JSON.stringify({ text, timeout_seconds: timeoutSeconds, ...options }),
   }).then((b) => b.job),
   // Pending inbox of a running worker, and withdraw/edit of a still-pending message.
   inbox: (id) => call(`/jobs/${safeId(id)}/inbox`),

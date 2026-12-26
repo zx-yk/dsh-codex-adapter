@@ -20,16 +20,21 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
       - name: Create the release once
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          tag="${{ inputs.tag || github.ref_name }}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "release $tag already exists"
+          tag="$TAG"
+          git rev-parse --verify "refs/tags/$tag^{commit}" >/dev/null
+          # Listing with write access includes drafts. Leave any staged asset
+          # for release.yml to verify and publish after the npm readback.
+          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+          if grep -Fxq -- "$tag" <<< "$existing"; then
+            echo "release or draft $tag already exists"
             exit 0
           fi
           prev="$(git describe --tags --abbrev=0 "$tag^" 2>/dev/null || true)"

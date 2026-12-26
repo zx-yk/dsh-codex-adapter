@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Rilis plugin saat ini: <code data-adapter-version>0.2.38</code> &middot; Diuji dengan DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Rilis plugin saat ini: <code data-adapter-version>0.2.39</code> &middot; Diuji dengan DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -58,7 +58,7 @@ Worker tampil sebagai subagent biasa di Claude Code / Codex / Antigravity / Grok
 
 ### 🏛️ Sesi DSH di Dalam Host
 
-Dengan bundle terpasang di profil DSH, setiap worker adalah sesi DSH kelas satu: terlihat di Web UI, dikelompokkan menurut direktori kerja, dipasangi preset Agent yang Anda pilih per tier. Tanpa DSH berjalan, dispatch melakukan fallback ke runtime DSH standalone, sehingga lingkungan CI dan headless tetap berfungsi.
+Setiap worker Hub memiliki sesi DSH sendiri dengan preset sesuai tier yang dipilih. Secara default, sesi baru masuk ke proyek `Codex Tasks`. Operasi berkas dan penguncian tetap menggunakan direktori kerja masing-masing tugas.
 
 </td>
 <td width="50%">
@@ -74,7 +74,7 @@ Model DSH hanya mendukung teks. `describe_image` kini mengutamakan model VL mili
 
 ### 🛡️ Pagar Pembatas Dispatch
 
-Setiap dispatch diperiksa sebelum apa pun dijalankan. Nesting worker→worker dibatasi pada kedalaman rantai origin 3 dan siklus ditolak; worker kedua pada workspace yang sudah dipegang job lain ditolak dengan info pemegangnya — tidak pernah antre diam-diam. Penolakan adalah error yang terbaca: tunggu atau ubah cakupan, jangan lewati.
+Secara default, worker dapat memanggil worker lain hingga tiga tingkat. Pemanggilan yang membentuk siklus ditolak. Jika direktori kerja sedang dipakai, Hub mengantrekan tugas tulis berikutnya. Panel menampilkan posisi setiap tugas dalam antrean.
 
 </td>
 <td width="50%">
@@ -110,7 +110,7 @@ Claude Code / Codex / Antigravity / Grok (orchestrator, keeps its own model)
   └─ ds-flash / ds-pro  ← native subagent shell (progress shows in the host's task UI)
        └─ MCP: dsh_run_worker(tier, effort, cwd, worker=)
             ├─ worker="agy"/"grok" → that external CLI runs the task (explicit opt-in)
-            ├─ hub reachable → session inside DSH (visible in the Web UI, grouped by cwd)
+            ├─ Hub tersedia → sesi DSH dalam proyek bersama secara default
             └─ otherwise     → dsh-jsonrpc-agent runtime (worker.cordis.yml)
                  └─ DeepSeek V4 Flash / Pro (DSH SDK, event stream → progress and token stats)
 ```
@@ -375,10 +375,10 @@ Progres secara bersamaan dicerminkan ke `~/.config/dsh-adapter/status.d/` (satu 
 
 ## Pagar Pembatas Dispatch
 
-Setiap dispatch diperiksa sebelum apa pun dijalankan — penolakan adalah error yang terbaca, tidak pernah antre diam-diam:
+Hub versi lama, worker mandiri, dan CLI eksternal langsung menolak tugas tulis jika terjadi konflik direktori.
 
 - **Rantai origin**: setiap dispatch menambahkan satu hop ke rantai origin worker→worker. Nesting lebih dalam dari batas (`origin_depth_limit`, default 3) ditolak, begitu pula siklus apa pun (backend + cwd yang sama muncul dua kali) — penjaga yang menghentikan amplifikasi-diri worker secara rekursif.
-- **advisory lock cwd**: satu worker berjalan per workspace. Dispatch kedua ke workspace yang dipegang ditolak dengan job id, backend, dan waktu mulai pemegangnya — tunggu sampai selesai, batalkan dengan `dsh_worker_cancel`, atau berikan `allow_concurrent_cwd: true` (khusus tugas read-only). (sekarang memerlukan role: "reviewer", hanya mode hub)
+- **Akses tulis.** Secara default, Hub mengantrekan tugas tulis saat direktori kerja sedang dipakai. Gunakan `queue_if_busy: false` agar tugas langsung ditolak. Opsi `allow_concurrent_cwd: true` hanya berlaku untuk tugas baca saja dalam mode Hub dengan `role: "reviewer"`.
 
 ## Panduan Dispatch
 
@@ -450,7 +450,7 @@ Dua metode integrasi:
 Paket ini juga merupakan DSH bundle yang valid (`dsh.bundle` + `cordis.patch.yml`). Setelah dipasang ke profil DSH Web dengan `dsh plugin add dsh-adapter`:
 
 - **Sesi worker menjadi warga kelas satu**: berjalan sebagai sesi kelas satu di host DSH (`agents.create` + waterfall model/effort per sesi + preset default), muncul di daftar sesi Web UI, dapat dibuka kapan saja untuk melihat eksekusi lengkap
-- **Kelompokkan menurut direktori kerja**: kelola sesi worker berdasarkan cwd di Web UI
+- **Pengelompokan sesi.** Gunakan `project_mode: "per-cwd"` untuk mengelompokkan sesi baru berdasarkan direktori kerja. Sesi yang sudah ada tetap berada di proyek asalnya. [Panduan sesi worker](./docs/WORKER_SESSIONS.md)
 - **Loopback API**:
   - `POST/GET /_dsh/dsh-adapter/jobs`: memulai tugas, daftar, long-poll hasil, membatalkan
   - `GET /_dsh/dsh-adapter/ping`: pemeriksaan kesehatan (shim MCP memakai ini untuk mendeteksi apakah hub berjalan)

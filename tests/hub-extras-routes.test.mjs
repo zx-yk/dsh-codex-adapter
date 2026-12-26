@@ -22,7 +22,7 @@ function makeHarness() {
   const spawned = [];
   const hub = {
     spawn: async (spec) => { spawned.push(spec); return { id: 'job-' + (spawned.length), status: 'running' }; },
-    get: async (id) => ({ id, status: 'done', result: 'ok' }),
+    wait: async (id) => ({ id, status: 'done', result: 'ok' }),
     cancel: async () => ({}),
   };
   const ctx = { logger: { warn: () => {} } };
@@ -54,7 +54,7 @@ function makeHarness() {
     await match.handler(req, res);
     return res;
   };
-  return { call, routes, spawned, disposers, configDir, out };
+  return { call, routes, spawned, disposers, configDir, out, hub };
 }
 
 test('every extra route registers the route-level auth selector', () => {
@@ -92,12 +92,36 @@ test('workflow templates: save, list, plan, run with approval gate', async () =>
   assert.equal(approved.body.run.status, 'done');
   assert.equal(h.spawned.length, 2);
   assert.equal(h.spawned[0].task, 'first world');
+  assert.equal(h.spawned[0].manage_lock, true);
+  assert.equal(h.spawned[0].queue_if_busy, true);
   const runs = await h.call('GET', '/workflows/runs');
   assert.equal(runs.body.runs.length, 1);
   const run = await h.call('GET', `/workflows/runs/${parked.body.run.id}`);
   assert.equal(run.body.run.status, 'done');
   for (const d of h.disposers) d();
   rmSync(h.configDir, { recursive: true, force: true });
+});
+
+test('a long workflow returns the running journal and finishes under the same id', async t => {
+  const h = makeHarness();
+  t.after(() => {
+    for (const d of h.disposers) d();
+    rmSync(h.configDir, { recursive: true, force: true });
+  });
+  let settle;
+  h.hub.wait = () => new Promise(resolve => { settle = resolve; });
+  const saved = await h.call('POST', '/workflows/templates', { name: 'slow', steps: [{ id: 'a', task: 'long job' }] });
+  const { body: { run } } = await h.call('POST', '/workflows/runs', { template_id: saved.body.template.id });
+  assert.equal(run.status, 'running');
+  assert.equal(run.steps[0].jobId, 'job-1');
+  const path = `/workflows/runs/${run.id}`;
+  assert.match((await h.call('POST', path + '/resume')).body.error, /still running/);
+  settle({ status: 'done', result: 'finished' });
+  await new Promise(resolve => setImmediate(resolve));
+  const finished = (await h.call('GET', path)).body.run;
+  assert.equal(finished.status, 'done');
+  assert.equal(finished.steps[0].result, 'finished');
+  assert.equal(h.spawned.length, 1);
 });
 
 test('schedules: save, list, toggle, delete and manual tick dispatch', async () => {
@@ -116,10 +140,23 @@ test('schedules: save, list, toggle, delete and manual tick dispatch', async () 
   assert.equal(ticked.status, 200);
   assert.equal(ticked.body.dispatched.length, 1);
   assert.equal(h.spawned[0].source, 'schedule');
+  assert.equal(h.spawned[0].manage_lock, true);
+  assert.equal(h.spawned[0].queue_if_busy, false);
   const removed = await h.call('DELETE', `/schedules/${id}`);
   assert.equal(removed.body.removed, true);
   const missing = await h.call('GET', `/schedules/${id}`);
   assert.equal(missing.status, 404);
+  for (const d of h.disposers) d();
+  rmSync(h.configDir, { recursive: true, force: true });
+});
+
+test('hooks use the hub lock and fail fast when busy', async () => {
+  const h = makeHarness();
+  h.out.hookStore.save({ name: 'notify', task: 'summarize', event: 'job.done' });
+  await h.out.fireHooks({ id: 'trigger', status: 'done' });
+  assert.equal(h.spawned[0].source, 'hook');
+  assert.equal(h.spawned[0].manage_lock, true);
+  assert.equal(h.spawned[0].queue_if_busy, false);
   for (const d of h.disposers) d();
   rmSync(h.configDir, { recursive: true, force: true });
 });

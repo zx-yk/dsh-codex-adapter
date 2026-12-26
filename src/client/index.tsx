@@ -5,9 +5,12 @@
 import { Component, Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { persistConfigPatch } from './config-save.mjs';
-import { historyStatItems, groupHistoryByDay, defaultHistoryDay, historyTodayKey } from './history-view.mjs';
+import { HistoryPanel } from './history-panel';
+import { DoctorPanel, updateState } from './doctor-panel';
+import { JobNotices, ProjectAttachment, canNotifyDesktop } from './job-feedback';
+import { S } from './styles';
 
-import { reconcileGhosts, displayJobs, groupJobs, workspaceKey, basenameOf, abbrevPath, workspaceLocks, lockBadgeOf, statusInfoOf, ghostPidOf, procBadgeOf, dueProcProbes, budgetSummary, jobMetaChips, messageLedgerSummary, elapsedOf, formatElapsed } from './jobs-view';
+import { reconcileGhosts, displayJobs, groupJobs, workspaceKey, basenameOf, abbrevPath, workspaceLocks, lockBadgeOf, statusInfoOf, ghostPidOf, procBadgeOf, dueProcProbes, budgetSummary, jobMetaChips, messageLedgerSummary, elapsedOf, formatElapsed, isQueued, isExecuting } from './jobs-view';
 
 // Build-time snapshot of the worker-profile registry — the same descriptors
 // dsh_worker_config returns as worker_profiles (name / backend / label /
@@ -18,9 +21,11 @@ import { reconcileGhosts, displayJobs, groupJobs, workspaceKey, basenameOf, abbr
 export const inject = ['slots', 'locale'];
 
 const API = '/_dsh/dsh-adapter';
+const JOB_SUMMARY = '/jobs?summary=1';
+const DESKTOP_NOTICE_KEY = 'dsh-adapter.desktop-notices';
 
 // ---------------------------------------------------------------------------
-// Collapsible-state helpers. Integrations / global config are one-time setup
+// Device-local UI preferences. Integrations / global config are one-time setup
 // (dsh-adapter.settings.collapse.<section>); per-workspace job groups and their
 // finished-job folds use dsh-adapter.jobs.collapse.<workspace-hash> and
 // dsh-adapter.settings.collapse.finished-jobs.<workspace-hash> (WPC13). When
@@ -28,18 +33,18 @@ const API = '/_dsh/dsh-adapter';
 // to session-only memory. First visit defaults to expanded.
 const COLLAPSE_PREFIX = 'dsh-adapter.settings.collapse.';
 const WS_COLLAPSE_PREFIX = 'dsh-adapter.jobs.collapse.';
-const collapseSessionMemory: Record<string, boolean> = {};
+const localFlags: Record<string, boolean> = {};
 
-function readCollapsed(key: string, defaultCollapsed = false): boolean {
+function readLocalFlag(key: string, fallback = false): boolean {
   let stored: string | null = null;
   try { stored = window.localStorage.getItem(key); } catch { /* storage unavailable */ }
   if (stored === '1') return true;
   if (stored === '0') return false;
-  return collapseSessionMemory[key] ?? defaultCollapsed;
+  return localFlags[key] ?? fallback;
 }
-function persistCollapsed(key: string, collapsed: boolean): void {
-  try { window.localStorage.setItem(key, collapsed ? '1' : '0'); }
-  catch { collapseSessionMemory[key] = collapsed; }
+function persistLocalFlag(key: string, value: boolean): void {
+  try { window.localStorage.setItem(key, value ? '1' : '0'); }
+  catch { localFlags[key] = value; }
 }
 
 // Orphan ghosts (WPC10): running jobs the panel saw that later vanished from
@@ -73,26 +78,27 @@ function writeGhosts(ghosts: Record<string, any>): void {
 
 /** Section open state + toggle, persisted under dsh-adapter.settings.collapse.<section>. */
 function useCollapseSection(section: string, defaultCollapsed = false): [boolean, () => void] {
-  const [collapsed, setCollapsed] = useState<boolean>(() => readCollapsed(COLLAPSE_PREFIX + section, defaultCollapsed));
+  const [collapsed, setCollapsed] = useState<boolean>(() => readLocalFlag(COLLAPSE_PREFIX + section, defaultCollapsed));
   const toggle = useCallback(() => {
     const next = !collapsed;
     setCollapsed(next);
-    persistCollapsed(COLLAPSE_PREFIX + section, next);
+    persistLocalFlag(COLLAPSE_PREFIX + section, next);
   }, [section, collapsed]);
   return [collapsed, toggle];
 }
 
 /** Per-workspace job-group collapse, persisted under dsh-adapter.jobs.collapse.<workspaceKey> (WPC13). */
 function useWorkspaceCollapse(wsKey: string): [boolean, () => void] {
-  const [collapsed, setCollapsed] = useState<boolean>(() => readCollapsed(WS_COLLAPSE_PREFIX + wsKey));
+  const [collapsed, setCollapsed] = useState<boolean>(() => readLocalFlag(WS_COLLAPSE_PREFIX + wsKey));
   const toggle = useCallback(() => {
     const next = !collapsed;
     setCollapsed(next);
-    persistCollapsed(WS_COLLAPSE_PREFIX + wsKey, next);
+    persistLocalFlag(WS_COLLAPSE_PREFIX + wsKey, next);
   }, [wsKey, collapsed]);
   return [collapsed, toggle];
 }
 
+export type PanelCopy = typeof COPY.zh;
 const COPY = {
   zh: {
     label: 'DSH Adapter',
@@ -117,7 +123,14 @@ const COPY = {
     presetFlash: 'flash 模式', presetPro: 'pro 模式',
     flashProvider: 'flash provider', flashModel: 'flash 模型', proProvider: 'pro provider', proModel: 'pro 模型',
     routeDefault: '默认', routeHint: '留空跟随该档位内置默认；自定义 provider 先在 DSH 里配置一次。',
-    updateCurrent: '当前版本', updateNone: '已是最新', updateFailed: 'npm 查询失败', updateDone: '已更新，重启 DSH 后生效', updateBusy: '更新中…',
+    updateCurrent: '已安装', updateNone: '已是最新', updateFailed: 'npm 查询失败', updateDone: '已更新，重启 DSH 后生效', updateBusy: '更新中…',
+    unknown: '未知', updateUnknown: '版本信息不足，无法判断是否有更新', updateAhead: '已安装版本高于 npm 最新版',
+    doctor: '一键诊断', doctorFailed: '诊断失败', doctorTip: '核对版本、Hub 连接和宿主模型列表，不发起付费模型调用。',
+    modelAvailability: { available: '宿主已列出', missing: '未找到模型', unknown: '无法确认模型' },
+    doctorDisk: '磁盘安装版', doctorHub: '运行中 Hub', doctorMcp: '运行中 MCP', doctorLatest: 'npm 最新版',
+    doctorHubRestart: 'Hub 与磁盘版本不同，重启 DSH 加载已安装版本。', doctorMcpRestart: 'MCP 与磁盘版本不同，重启对应的 MCP 客户端加载已安装版本。',
+    doctorConnection: 'Hub 连接', doctorConnected: '已连接', doctorDisconnected: '未连接', doctorHost: 'DSH 版本',
+    doctorToken: 'Hub 令牌', doctorNoToken: '未配置', doctorProviders: '已检测到的服务商', doctorUnlisted: '未在服务商列表中找到', doctorRoute: '模型路由',
     builtInPresetNames: { standard: '标准模式', ptc: 'PTC 模式', minimal: '极简模式', cordis: '创造模式' } as Record<string, string>,
     multimodal: '多模态',
     visionProvider: '视觉 provider', visionModel: '视觉模型', imagegenProvider: '生图 provider',
@@ -158,9 +171,22 @@ const COPY = {
     save: '保存', saved: '已保存', saveFailed: '保存失败，已恢复服务器中的配置：', jobs: '实时 Worker 任务', empty: '当前没有 worker 任务。', emptyHint: '派发任务后，这里会实时显示进度。', loading: '加载中…',
     workerStatus: 'Worker 状态', liveHint: '每 3 秒自动刷新', runningCount: (n: number) => `${n} 个运行中`,
     history: '历史看板', historyEmpty: '还没有历史记录', historyEmptyHint: '完成的 Worker 任务会显示在这里。', historyTotal: '总数', historyDone: '成功', historyFailed: '失败',
-    historyAvg: '平均耗时', historyRefresh: '刷新', historyTime: '时间', historyTier: '档位', historyModel: '模型',
-    historyStatus: '状态', historyCost: '耗时', historyTask: '任务',
+    historyAvg: '平均耗时', historyRefresh: '刷新', historyModel: '模型',
     historyToday: '今天', historyUnknownDay: '未知日期', historyDayCount: (n: number) => `${n} 条`,
+    historyQuery: '搜索任务、ID、工作目录、项目或模型', historyFrom: '开始日期', historyTo: '结束日期（含当天）',
+    historyFailures: '只看失败', historyReset: '清空筛选', historyLoadFailed: '历史记录加载失败', historyNoMatch: '没有符合条件的任务',
+    historyPrev: '上一页', historyNext: '下一页', historyPage: (page: number, pages: number, count: number) => `第 ${page} / ${pages} 页 · 共 ${count} 条`,
+    historyJobs: '任务明细', historyProject: '项目', historyDay: '日期', historyRuns: '次数', historySuccess: '成功率',
+    historyInput: '输入', historyOutput: '输出', historyReasoning: '推理', historyGroupTip: '统计所有符合条件的任务和 Token 用量。点击分组名称查看任务明细。',
+    historySession: '查看会话', historyChain: '会话记录', historyBack: '返回列表', historyFirst: '首个任务', historyFollowUp: '续接', historyResult: '结果', historyFolder: '工作目录',
+    historyCorrections: '纠偏记录', messageModes: { steer: '调整方向', interrupt: '中断并纠正', queue: '追加一轮', inject: '插入消息' },
+    messageStates: { queued: '已排队', claimed: '已取出', delivered: '已送达', discarded: '已丢弃', withdrawn: '已撤回' },
+    projectFailed: '项目关联失败', projectRetry: '重试关联', projectRetryHint: '仅重新关联项目，不会重新执行任务。', projectPending: '正在关联项目',
+    queueOption: '工作目录被占用时自动排队', queueHint: '上一个任务释放目录后自动开始。关闭后，目录被占用时会拒绝新任务。',
+    taskNotices: '任务提醒', panelNotices: '面板内提醒', panelNoticesHint: '打开面板时，提醒任务完成、失败、超时或需要输入。',
+    desktopNotices: '面板在后台时同时发送桌面提醒', desktopNoticesHint: '本机已允许系统通知时可用。',
+    dismiss: '关闭提醒', statusTimeout: '超时', statusQueued: (n?: number) => n ? `排队 #${n}` : '排队中',
+    queueWait: (id?: string) => id ? `等待 ${id} 释放工作目录` : '等待工作目录空闲', queuedCount: (n: number) => `${n} 个排队中`,
     eventsTitle: '事件流', eventsEmpty: '还没有事件。', eventsOnlyHub: '只有 hub 任务有事件流。', eventsHint: '点击行展开事件流',
     eventsMeta: (j: any) => `${j.provider ?? '?'}/${j.model ?? '?'}${j.effort ? ' @' + j.effort : ''} · ${j.timeoutSeconds ? j.timeoutSeconds + 's 上限' : '无上限'}${j.staleSeconds != null ? ' · 静默 ' + j.staleSeconds + 's' : ''}`,
     eventText: '输出', eventTool: '工具', eventResult: '结果', eventStep: '步骤', eventEnd: '结束', eventApproval: '审批',
@@ -179,13 +205,13 @@ const COPY = {
     procKillTip: (pid: number) => `杀死 pid ${pid}：先读取命令行校验确为 dsh-adapter 工作进程（DSH 运行时 / agy / grok），再 SIGTERM，约 3 秒后仍存活则 SIGKILL`,
     finishedJobs: '已结束',
     noCwdGroup: '（未指定工作区）',
-    lockBadgeTip: (h: any) => `「${h?.cwd ?? '此工作区'}」正被运行中任务持锁（job ${h?.jobId} · backend ${h?.backend} · 开始于 ${h?.startedAt}）：对该 cwd 的再次派发会被拒绝，除非传 allow_concurrent_cwd: true。`,
+    lockBadgeTip: (h: any) => `任务 ${h.jobId} 自 ${h.startedAt} 起占用此目录。新任务按派发设置排队或拒绝。`,
     shardStale: (min: number) => `状态源已 ${min} 分钟没有写入（任务可能已无输出地卡住，或所属进程已死但状态源尚未清理）`,
     stalledTip: (last: string) => last ? `超过 120 秒无输出（上次输出 ${last} 前），进程仍存活；长时间工具调用可能误报` : '超过 120 秒无输出，进程仍存活；长时间工具调用可能误报',
     quiet: (d: string) => `静默 ${d}`,
     quietTip: (tool: string) => `超过 120 秒没有新事件${tool ? `（最后工具：${tool}）` : ''}；无进度超过 stall_timeout_seconds 后会被自动判为失败`,
     jobMetaTitle: '任务元数据', budgetLabel: '预算', roleLabel: '角色', worktreeLabel: '工作树', changedLabel: '变更文件', ledgerLabel: '消息投递',
-    col: { id: '任务', source: '来源', tier: '档位', status: '状态', progress: '进度', tokens: 'tokens ⇅', task: '内容' },
+    col: { id: 'ID', source: '来源', tier: '档位', status: '状态', progress: '进度', tokens: 'Token ⇅', task: '任务名称' },
     metaRole: '角色', metaBudget: '预算', metaWorktree: 'worktree', metaChanged: '改动文件', metaMessages: '消息台账',
     working: '处理中…',
     tips: {
@@ -234,7 +260,14 @@ const COPY = {
     presetFlash: 'flash preset', presetPro: 'pro preset',
     flashProvider: 'flash provider', flashModel: 'flash model', proProvider: 'pro provider', proModel: 'pro model',
     routeDefault: 'default', routeHint: 'Empty follows the tier built-in default; configure a custom provider in DSH first.',
-    updateCurrent: 'Installed', updateNone: 'Up to date', updateFailed: 'npm lookup failed', updateDone: 'Updated; restart DSH to apply', updateBusy: 'Updating…',
+    updateCurrent: 'Installed', updateNone: 'Up to date', updateFailed: 'npm lookup failed', updateDone: 'Updated. Restart DSH to apply.', updateBusy: 'Updating…',
+    unknown: 'Unknown', updateUnknown: 'Cannot compare versions', updateAhead: 'Newer than the latest npm release',
+    doctor: 'Run diagnostics', doctorFailed: 'Diagnostics failed', doctorTip: 'Checks versions, the Hub connection and the host model list without making paid model calls.',
+    modelAvailability: { available: 'Listed by host', missing: 'Model not found', unknown: 'Model availability unknown' },
+    doctorDisk: 'Installed on disk', doctorHub: 'Running Hub', doctorMcp: 'Running MCP', doctorLatest: 'npm latest',
+    doctorHubRestart: 'Hub differs from the installed version. Restart DSH to load it.', doctorMcpRestart: 'MCP differs from the installed version. Restart the affected MCP client to load it.',
+    doctorConnection: 'Hub connection', doctorConnected: 'Connected', doctorDisconnected: 'Disconnected', doctorHost: 'DSH version',
+    doctorToken: 'Hub token', doctorNoToken: 'Not configured', doctorProviders: 'Detected providers', doctorUnlisted: 'Not in the provider list', doctorRoute: 'Model routes',
     builtInPresetNames: { standard: 'Standard mode', ptc: 'PTC mode', minimal: 'Minimal mode', cordis: 'Creator mode' } as Record<string, string>,
     multimodal: 'Multimodal',
     visionProvider: 'Vision provider', visionModel: 'Vision model', imagegenProvider: 'Image-gen provider',
@@ -275,9 +308,22 @@ const COPY = {
     save: 'Save', saved: 'Saved', saveFailed: 'Save failed; restored the server configuration:', jobs: 'Live worker jobs', empty: 'No worker jobs yet.', emptyHint: 'Dispatched jobs appear here with live progress.', loading: 'Loading…',
     workerStatus: 'Workers', liveHint: 'Refreshes every 3s', runningCount: (n: number) => `${n} running`,
     history: 'History', historyEmpty: 'No history yet', historyEmptyHint: 'Finished worker jobs will appear here.', historyTotal: 'Total', historyDone: 'Done', historyFailed: 'Failed',
-    historyAvg: 'Avg duration', historyRefresh: 'Refresh', historyTime: 'Time', historyTier: 'Tier', historyModel: 'Model',
-    historyStatus: 'Status', historyCost: 'Duration', historyTask: 'Task',
+    historyAvg: 'Avg duration', historyRefresh: 'Refresh', historyModel: 'Model',
     historyToday: 'Today', historyUnknownDay: 'Unknown date', historyDayCount: (n: number) => `${n} items`,
+    historyQuery: 'Search tasks, IDs, folders, projects or models', historyFrom: 'Start date', historyTo: 'End date (inclusive)',
+    historyFailures: 'Failed only', historyReset: 'Clear filters', historyLoadFailed: 'Could not load history', historyNoMatch: 'No matching tasks',
+    historyPrev: 'Previous', historyNext: 'Next', historyPage: (page: number, pages: number, count: number) => `Page ${page} of ${pages} · ${count} total`,
+    historyJobs: 'Tasks', historyProject: 'Project', historyDay: 'Day', historyRuns: 'Runs', historySuccess: 'Success rate',
+    historyInput: 'Input', historyOutput: 'Output', historyReasoning: 'Reasoning', historyGroupTip: 'Token counts and totals include all matching tasks. Select a group to see its tasks.',
+    historySession: 'View session', historyChain: 'Session history', historyBack: 'Back to list', historyFirst: 'First task', historyFollowUp: 'Follow-up', historyResult: 'Result', historyFolder: 'Working directory',
+    historyCorrections: 'Corrections', messageModes: { steer: 'Steer', interrupt: 'Interrupt', queue: 'Next turn', inject: 'Inject' },
+    messageStates: { queued: 'Queued', claimed: 'Claimed', delivered: 'Delivered', discarded: 'Discarded', withdrawn: 'Withdrawn' },
+    projectFailed: 'Project link failed', projectRetry: 'Retry link', projectRetryHint: 'Only links the session to its project. The task will not run again.', projectPending: 'Linking project',
+    queueOption: 'Queue jobs when the folder is busy', queueHint: 'Start when the previous job releases the folder. When off, dispatch to a busy folder is rejected.',
+    taskNotices: 'Task notifications', panelNotices: 'In-panel alerts', panelNoticesHint: 'While the panel is open, show completions, failures, timeouts and requests for input.',
+    desktopNotices: 'Also notify on the desktop when in the background', desktopNoticesHint: 'Available when this device already allows system notifications.',
+    dismiss: 'Dismiss alerts', statusTimeout: 'Timed out', statusQueued: (n?: number) => n ? `Queued #${n}` : 'Queued',
+    queueWait: (id?: string) => id ? `Waiting for ${id} to release the folder` : 'Waiting for the folder', queuedCount: (n: number) => `${n} queued`,
     eventsTitle: 'Events', eventsEmpty: 'No events yet.', eventsOnlyHub: 'Only hub jobs expose an event stream.', eventsHint: 'Click a row to expand its event stream',
     eventsMeta: (j: any) => `${j.provider ?? '?'}/${j.model ?? '?'}${j.effort ? ' @' + j.effort : ''} · ${j.timeoutSeconds ? j.timeoutSeconds + 's cap' : 'no cap'}${j.staleSeconds != null ? ' · quiet ' + j.staleSeconds + 's' : ''}`,
     eventText: 'text', eventTool: 'tool', eventResult: 'result', eventStep: 'step', eventEnd: 'end', eventApproval: 'approval',
@@ -296,13 +342,13 @@ const COPY = {
     procKillTip: (pid: number) => `Kill pid ${pid}: the command line is read and verified first (DSH runtime / agy / grok), then SIGTERM, and SIGKILL if it survives ~3s`,
     finishedJobs: 'Finished',
     noCwdGroup: '(no workspace)',
-    lockBadgeTip: (h: any) => `"${h?.cwd ?? 'this workspace'}" is held by a running job (job ${h?.jobId} · backend ${h?.backend} · started ${h?.startedAt}): a second dispatch to this cwd is refused unless allow_concurrent_cwd: true is passed.`,
+    lockBadgeTip: (h: any) => `Job ${h.jobId} has held this folder since ${h.startedAt}. Dispatch settings determine whether new jobs queue or are rejected.`,
     shardStale: (min: number) => `status feed has not been written for ${min} min (job may be stuck with no output, or its process died but the feed was not cleaned up yet)`,
     stalledTip: (last: string) => last ? `No output for 120s (last output ${last} ago); the process is still alive — long tool runs can false-positive` : 'No output for 120s; the process is still alive — long tool runs can false-positive',
     quiet: (d: string) => `quiet ${d}`,
     quietTip: (tool: string) => `No new session event for 120s${tool ? ` (last tool: ${tool})` : ''}; jobs with no progress beyond stall_timeout_seconds are failed automatically`,
     jobMetaTitle: 'Job metadata', budgetLabel: 'Budget', roleLabel: 'Role', worktreeLabel: 'Worktree', changedLabel: 'Changed files', ledgerLabel: 'Message delivery',
-    col: { id: 'job', source: 'source', tier: 'tier', status: 'status', progress: 'progress', tokens: 'tokens ⇅', task: 'task' },
+    col: { id: 'ID', source: 'Source', tier: 'Tier', status: 'Status', progress: 'Progress', tokens: 'Tokens ⇅', task: 'Task title' },
     metaRole: 'role', metaBudget: 'budget', metaWorktree: 'worktree', metaChanged: 'changed files', metaMessages: 'message ledger',
     working: 'Working…',
     tips: {
@@ -328,44 +374,6 @@ const COPY = {
       },
     },
   },
-};
-
-const S = {
-  // Margins are tuned against the page container's 8px flex gap: the gap alone
-  // sits below each heading, the margin only adds separation above it.
-  section: { margin: '8px 0 -2px', fontSize: 13, fontWeight: 600 as const, opacity: 0.9 },
-  // Small muted group label, matching the host's Agent-preset page (内置 / 自定义).
-  group: { margin: '4px 0 -3px', fontSize: 12, opacity: 0.55 },
-  // Card with a title + description header above its fields.
-  block: { border: '1px solid rgba(128,128,128,0.22)', borderRadius: 10, padding: '11px 14px 13px', display: 'flex', flexDirection: 'column' as const, gap: 10 },
-  blockGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '12px 14px', alignItems: 'end' as const },
-  settingTitle: { fontWeight: 600 as const, fontSize: 13 },
-  settingDesc: { fontSize: 11.5, opacity: 0.6, marginTop: 2, lineHeight: 1.5 },
-  card: { border: '1px solid rgba(128,128,128,0.22)', borderRadius: 8, padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const },
-  grid: {
-    border: '1px solid rgba(128,128,128,0.22)', borderRadius: 8, padding: '12px 14px',
-    display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px 14px', alignItems: 'end' as const,
-  },
-  btn: { padding: '4px 12px', borderRadius: 6, border: '1px solid rgba(128,128,128,0.35)', background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: 12.5 },
-  chip: (on: boolean) => ({ fontSize: 11.5, padding: '1px 8px', borderRadius: 99, border: '1px solid', borderColor: on ? 'rgba(63,185,80,0.5)' : 'rgba(128,128,128,0.35)', color: on ? '#3fb950' : 'inherit', opacity: on ? 1 : 0.55 }),
-  field: { display: 'flex', flexDirection: 'column' as const, gap: 3 },
-  fieldLabel: { fontSize: 11, opacity: 0.6 },
-  input: { padding: '3px 8px', borderRadius: 5, border: '1px solid rgba(128,128,128,0.35)', background: 'transparent', color: 'inherit', fontSize: 12.5 },
-  cell: { padding: '5px 10px 5px 0', borderBottom: '1px solid rgba(128,128,128,0.16)', textAlign: 'left' as const, verticalAlign: 'top' as const },
-  tight: {
-    padding: '5px 8px 5px 0', borderBottom: '1px solid rgba(128,128,128,0.16)', textAlign: 'left' as const,
-    verticalAlign: 'top' as const, whiteSpace: 'nowrap' as const, overflow: 'hidden', textOverflow: 'ellipsis',
-  },
-  mono: { fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 12, fontVariantNumeric: 'tabular-nums' as const },
-  // History summary: four compact tiles on one row; auto-fit is avoided on
-  // purpose because two rows of oversized cards pushed the table off-screen.
-  statGrid: { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(88px, 118px))', gap: 6, padding: 0, minWidth: 0 },
-  stat: { display: 'flex', flexDirection: 'column' as const, gap: 1, border: '1px solid rgba(128,128,128,0.20)', borderRadius: 8, padding: '5px 9px', minWidth: 0, overflow: 'hidden' },
-  statLabel: { fontSize: 10.5, opacity: 0.55, whiteSpace: 'nowrap' as const, overflow: 'hidden', textOverflow: 'ellipsis' },
-  statValue: { fontSize: 15, fontWeight: 600 as const, fontVariantNumeric: 'tabular-nums' as const, whiteSpace: 'nowrap' as const },
-  emptyBox: { border: '1px dashed rgba(128,128,128,0.35)', borderRadius: 10, padding: '20px 14px', textAlign: 'center' as const, fontSize: 12, minWidth: 0 },
-  emptyTitle: { fontSize: 12.5, fontWeight: 500 as const, opacity: 0.95, marginBottom: 3 },
-  emptyHint: { opacity: 0.65 },
 };
 
 const VISION_MODELS: Record<string, string[]> = {
@@ -502,7 +510,8 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   const [jobsLoaded, setJobsLoaded] = useState(false); // first OK snapshot arrived
   const expandedJobRef = useRef<string | null>(null);
   const jobsErrorRef = useRef('');
-  const [hoverTask, setHoverTask] = useState<{ id: string; text: string; right: number; top: number; bottom: number; flip: boolean; source: 'jobs' | 'ghost' | 'history' } | null>(null);
+  const [hoverTask, setHoverTask] = useState<{ id: string; text: string; right: number; top: number; bottom: number; flip: boolean; source: 'jobs' | 'ghost' } | null>(null);
+  const [desktopNotices, setDesktopNotices] = useState(() => readLocalFlag(DESKTOP_NOTICE_KEY));
   const [status, setStatus] = useState<any>(null);
   const [config, setConfig] = useState<any>(null);
   const [timeoutDraft, setTimeoutDraft] = useState<string | null>(null);
@@ -544,19 +553,12 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   // Per-integration feedback, rendered next to the button that was pressed.
   const [rowNote, setRowNote] = useState<Record<string, { kind: 'working' | 'ok' | 'error'; text: string }>>({});
   const [busy, setBusy] = useState(false);
-  const [historyRows, setHistoryRows] = useState<any[]>([]);
   const [expandedJob, setExpandedJob] = useState<string | null>(null);
   const [jobEvents, setJobEvents] = useState<Record<string, { items: any[]; status?: string; stale?: number | null }>>({});
   const jobCursor = useRef<Record<string, number>>({});
   const jobLoading = useRef<Set<string>>(new Set());
   const terminalFetched = useRef<Record<string, string>>({});
   const jobsSeq = useRef(0);
-  const [historyAgg, setHistoryAgg] = useState<any>(null);
-  const [historyLoading, setHistoryLoading] = useState(false);
-  // undefined = not initialised yet (default to today on first load);
-  // null = the user collapsed every day group.
-  const [historyDay, setHistoryDay] = useState<string | null | undefined>(undefined);
-  const historySeq = useRef(0);
   const [provForm, setProvForm] = useState<{
     originalId?: string; name: string; type: 'api' | 'cli'; models: string;
     base_url: string; api_key: string; imagegen_model: string;
@@ -639,8 +641,6 @@ function WorkersPanel({ ctx }: { ctx: any }) {
       for (const [id, value] of Object.entries(prev)) if (keep(id)) next[id] = value;
       return Object.keys(next).length === Object.keys(prev).length ? prev : next;
     });
-    // Only a live-board hover tracks the job snapshot; a history hover names a
-    // settled job that is not in this process's map and must survive polling.
     setHoverTask((h) => (h && h.source === 'jobs' && !ids.has(h.id) && !ghostsRef.current[h.id] ? null : h));
     setJobs(fresh);
     setJobsLoaded(true);
@@ -711,7 +711,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
     try {
       const seq = ++jobsSeq.current;
       const epoch = configEpoch.current;
-      const [j, s, c, pr] = await Promise.all([get('/jobs'), get('/install/status'), get('/config'), get('/presets')]);
+      const [j, s, c, pr] = await Promise.all([get(JOB_SUMMARY), get('/install/status'), get('/config'), get('/presets')]);
       const failure = !j.ok ? j : !s.ok ? s : !c.ok ? c : !pr.ok ? pr : null;
       if (failure) setLoadError(String(failure.error ?? copy.emptyResponse('/config', failure.status ?? 0)));
       else setLoadError('');
@@ -735,7 +735,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
       }
       if (pr.ok && epoch === configEpoch.current) setPresetRoster({ defaultId: pr.defaultId, presets: pr.presets ?? [] });
       void get('/providers').then((r) => { if (r.ok) setProviders(Array.isArray(r.providers) ? r.providers : []); }).catch(() => {});
-      void get('/update-status').then((r) => setUpdateInfo(r)).catch(() => {});
+      void get('/update-status').then(setUpdateInfo).catch(() => setUpdateInfo({ ok: false }));
     } catch (e: any) { setLoadError(String(e?.message ?? e)); }
   }, [get, post, mergeJobs]);
 
@@ -743,7 +743,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
     void refreshAll();
     const timer = setInterval(() => {
       const seq = ++jobsSeq.current;
-      void get('/jobs').then((j) => {
+      void get(JOB_SUMMARY).then((j) => {
         if (seq !== jobsSeq.current) return;
         if (j.ok) {
           if (jobsErrorRef.current) { jobsErrorRef.current = ''; setLoadError(''); }
@@ -826,35 +826,6 @@ function WorkersPanel({ ctx }: { ctx: any }) {
       setUpdating(false);
     }
   }, [updating, post, get, copy]);
-  const loadHistory = useCallback(() => {
-    const seq = ++historySeq.current;
-    setHistoryLoading(true);
-    void get('/history?limit=100').then((r) => {
-      // A slower earlier request must not overwrite a newer one or clear its
-      // loading flag; only the newest sequence owns the state.
-      if (r.ok && historySeq.current === seq) {
-        const rows = Array.isArray(r.records) ? r.records : [];
-        setHistoryRows(rows);
-        setHistoryAgg(r.stats ?? null);
-        const days = groupHistoryByDay(rows);
-        setHistoryDay((prev) => {
-          // Nothing to expand yet: keep the "not initialised" sentinel rather
-          // than storing null, which means "the user collapsed everything" and
-          // would stop the first real day from opening later.
-          if (days.length === 0) return prev;
-          if (prev === undefined) return defaultHistoryDay(days);
-          if (prev === null) return null;
-          return days.some((d) => d.day === prev) ? prev : defaultHistoryDay(days);
-        });
-      }
-    }).catch(() => {}).finally(() => {
-      if (historySeq.current === seq) setHistoryLoading(false);
-    });
-  }, [get]);
-  // History is a separate, collapsed view: fetch it only when that tab is
-  // opened instead of loading a 100-row table on every panel mount.
-  useEffect(() => { if (tab === 'history') loadHistory(); }, [loadHistory, tab]);
-
   const loadJobEvents = useCallback(async (id: string) => {
     if (jobLoading.current.has(id)) return false;
     jobLoading.current.add(id);
@@ -1130,37 +1101,6 @@ function WorkersPanel({ ctx }: { ctx: any }) {
       <tr onClick={() => toggleJob(job.id)} title={copy.eventsHint} role="button" tabIndex={0} aria-expanded={expanded}
         onKeyDown={(e: any) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleJob(job.id); } }}
         style={{ cursor: 'pointer', ...(job.status === 'orphaned' ? { background: 'rgba(240,136,62,0.05)' } : {}) }}>
-        <td style={{ ...S.tight, ...S.mono }} title={job.origin ? `${job.id} · ${job.origin}` : job.id}>{String(job.id).replace(/-[a-z0-9]+$/, '')}</td>
-        <td style={S.tight}><span style={S.chip(job.source === 'claude-code' || job.source === 'codex')}>{sourceLabel(job.source)}</span></td>
-        <td style={S.tight} title={job.profile ? `profile: ${job.profile} · backend: ${job.backend}` : undefined}>{job.tier}/{job.effort}</td>
-        <td style={{ ...S.tight, minWidth: 82 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}
-            title={job.currentTool ? `${info.title} · ${job.currentTool}` : info.title}>
-            <span style={{ color: info.color, cursor: 'default' }}>●</span>
-            <span style={{ fontSize: 11, color: info.color, whiteSpace: 'nowrap' }}>{info.label}</span>
-            {job.status === 'running' && (job.staleSeconds ?? 0) >= 120 && (
-              <span title={copy.quietTip(job.currentTool ?? '')} style={{ fontSize: 10.5, color: '#f0883e', whiteSpace: 'nowrap' }}>
-                {copy.quiet(formatElapsed(job.staleSeconds))}
-              </span>
-            )}
-            {ghostRow && (
-              <button type="button" title={copy.orphanDismiss} aria-label={copy.orphanDismiss}
-                style={{ border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: 12, padding: 0, opacity: 0.55, lineHeight: 1 }}
-                onClick={(e: any) => { e.stopPropagation(); dismissGhost(job.id); }}
-                onKeyDown={(e: any) => e.stopPropagation()}>×</button>
-            )}
-          </div>
-        </td>
-        {(() => {
-          const t = elapsedOf(job);
-          return (
-            <td style={{ ...S.tight, ...S.mono }} title={copy.progressTip(t, job.turn, job.step, job.toolCalls ?? '-')}>
-              {t} {job.turn}.{job.step} {job.toolCalls ?? '-'}t
-              {job.status === 'orphaned' && <span title={copy.elapsedFrozenTip} style={{ opacity: 0.6, fontSize: 10.5 }}> ⏸</span>}
-            </td>
-          );
-        })()}
-        <td style={{ ...S.tight, ...S.mono }}>{job.tokens ? `${ktok(job.tokens.input)}/${ktok(job.tokens.output)}` : '-'}</td>
         <td
           title={job.task || undefined}
           style={{ ...S.cell, position: 'relative' }}
@@ -1168,7 +1108,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
             const rect = e.currentTarget.getBoundingClientRect();
             setHoverTask({
               id: job.id, text: job.task, source: ghostRow ? 'ghost' : 'jobs',
-              right: Math.max(8, window.innerWidth - rect.right),
+              right: Math.max(8, window.innerWidth - Math.max(428, rect.right)),
               top: rect.bottom + 4,
               bottom: window.innerHeight - rect.top + 4,
               flip: rect.top < 240,
@@ -1178,8 +1118,16 @@ function WorkersPanel({ ctx }: { ctx: any }) {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
             <div style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.45, fontSize: 12.5 }}>
-              {job.task}
+              {job.title || job.task}
               {jobMetaChips(job).map((c: string) => <span key={c} style={{ marginLeft: 6, fontSize: 10.5, opacity: 0.6 }}>{c}</span>)}
+              {isQueued(job) && <div style={{ ...S.muted, whiteSpace: 'normal' }}>{copy.queueWait(job.waiting_for)}</div>}
+              {!ghostRow && job.project && (
+                <div style={S.truncate}>
+                  <ProjectAttachment job={job} copy={copy} post={post} onUpdated={(updated) => {
+                    setJobs((old) => old.map((j) => j.sessionId === job.sessionId ? { ...j, project: updated.project } : j));
+                  }} />
+                </div>
+              )}
               {job.status === 'needs_input' && <div style={{ whiteSpace: 'normal', color: '#d29922', marginTop: 4 }}>{(job.questions ?? []).map((q: any) => q.question).join(' · ')}</div>}
             </div>
             {pb && (
@@ -1198,10 +1146,44 @@ function WorkersPanel({ ctx }: { ctx: any }) {
             )}
           </div>
         </td>
+        <td style={{ ...S.tight, minWidth: 82 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}
+            title={job.currentTool ? `${info.title} · ${job.currentTool}` : info.title}>
+            <span style={{ color: info.color, cursor: 'default' }}>●</span>
+            <span style={{ fontSize: 11, color: info.color, whiteSpace: 'nowrap' }}>{info.label}</span>
+            {isExecuting(job) && (job.staleSeconds ?? 0) >= 120 && (
+              <span title={copy.quietTip(job.currentTool ?? '')} style={{ fontSize: 10.5, color: '#f0883e', whiteSpace: 'nowrap' }}>
+                {copy.quiet(formatElapsed(job.staleSeconds))}
+              </span>
+            )}
+            {ghostRow && (
+              <button type="button" title={copy.orphanDismiss} aria-label={copy.orphanDismiss}
+                style={{ border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: 12, padding: 0, opacity: 0.55, lineHeight: 1 }}
+                onClick={(e: any) => { e.stopPropagation(); dismissGhost(job.id); }}
+                onKeyDown={(e: any) => e.stopPropagation()}>×</button>
+            )}
+          </div>
+        </td>
+        {(() => {
+          const t = elapsedOf(job);
+          if (isQueued(job)) return <td style={{ ...S.tight, ...S.mono }} title={copy.queueWait(job.waiting_for)}>{t}</td>;
+          return (
+            <td style={{ ...S.tight, ...S.mono }} title={copy.progressTip(t, job.turn, job.step, job.toolCalls ?? '-')}>
+              {t} {job.turn}.{job.step} {job.toolCalls ?? '-'}t
+              {job.status === 'orphaned' && <span title={copy.elapsedFrozenTip} style={{ opacity: 0.6, fontSize: 10.5 }}> ⏸</span>}
+            </td>
+          );
+        })()}
+        <td style={{ ...S.tight, ...S.mono }}>{job.tokens ? `${ktok(job.tokens.input)}/${ktok(job.tokens.output)}` : '-'}</td>
+        <td style={{ ...S.tight, ...S.mono }} title={job.origin ? `${job.id} · ${job.origin}` : job.id}>{String(job.id).replace(/-[a-z0-9]+$/, '')}</td>
+        <td style={S.tight}><span style={S.chip(job.source === 'claude-code' || job.source === 'codex')}>{sourceLabel(job.source)}</span></td>
+        <td style={S.tight} title={job.profile ? `profile: ${job.profile} · backend: ${job.backend}` : undefined}>{job.tier}/{job.effort}</td>
       </tr>
       {expanded && (
         <tr>
           <td colSpan={7} style={{ ...S.tight, background: 'rgba(128,128,128,0.045)', padding: '8px 10px' }}>
+            {job.title && <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', marginBottom: 6 }}>{job.task}</div>}
+            {job.error && <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', marginBottom: 6, color: '#e5484d' }}>{job.error}</div>}
             {(job.role === 'reviewer' || job.worktree || job.budget || job.changed_files || (job.messages && (job.messages.delivered || job.messages.pending || job.messages.refused))) && (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6, fontSize: 11.5 }}>
                 {job.role === 'reviewer' && <span style={S.chip(true)}>{copy.metaRole}: reviewer</span>}
@@ -1212,7 +1194,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
               </div>
             )}
             <div style={{ fontSize: 11.5, opacity: 0.75, marginBottom: 6 }}>
-              {copy.eventsTitle} · {copy.eventsMeta(job)}
+              {isQueued(job) ? copy.queueWait(job.waiting_for) : `${copy.eventsTitle} · ${copy.eventsMeta(job)}`}
             </div>
             {!String(job.id).startsWith('hub-') ? (
               <div style={{ fontSize: 11.5, opacity: 0.6 }}>{copy.eventsOnlyHub}</div>
@@ -1258,23 +1240,10 @@ function WorkersPanel({ ctx }: { ctx: any }) {
     );
   };
 
-  const runningJobs = jobsLoaded ? jobs.filter((j: any) => j.status === 'running' && j.originWriterAlive !== false).length : 0;
-  const historyDays = useMemo(() => groupHistoryByDay(historyRows), [historyRows]);
-  const todayKey = historyTodayKey();
-  const historyStatusMeta = (status: string) => {
-    if (status === 'done') return { label: copy.statusDone, color: '#3fb950' };
-    if (status === 'failed') return { label: copy.statusFailed, color: '#e5484d' };
-    if (status === 'cancelled') return { label: copy.statusCancelled, color: '#d29922' };
-    return { label: status || '—', color: 'inherit' };
-  };
-  // The day group header already shows the date; the row only needs the time.
-  const historyTime = (iso: string | null | undefined) => {
-    const d = new Date(iso ?? '');
-    if (Number.isNaN(d.getTime())) return '—';
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  };
-
+  const runningJobs = jobs.filter(isExecuting).length;
+  const queuedJobs = jobs.filter(isQueued).length;
+  const versionState = updateState(updateInfo);
+  const desktopAvailable = canNotifyDesktop() && config?.notify_jobs !== false;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13, lineHeight: 1.55, width: '100%', minWidth: 0, maxWidth: 1000, margin: '0 auto' }}>
       <div style={{ fontSize: 21, fontWeight: 600, marginBottom: -2 }}>{copy.title}</div>
@@ -1325,6 +1294,8 @@ function WorkersPanel({ ctx }: { ctx: any }) {
         })}
       </div>
 
+      <JobNotices jobs={jobsLoaded ? jobs : null} enabled={!!config && config.notify_jobs !== false}
+        desktop={desktopNotices} copy={copy} />
       {loadError !== '' && (
         <div style={{ padding: 10, border: '1px solid rgba(248,81,73,0.35)', borderRadius: 8, fontSize: 12, color: '#f85149' }}>
           {loadError}
@@ -1358,21 +1329,22 @@ function WorkersPanel({ ctx }: { ctx: any }) {
       {tab === 'config' && (<>
       {updateInfo && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, flexWrap: 'wrap' }}>
-          <span style={{ opacity: 0.75 }}>{copy.updateCurrent}: <code>{updateInfo.current ?? '?'}</code></span>
+          <span style={{ opacity: 0.75 }}>{copy.updateCurrent} · <code>{updateInfo.current || copy.unknown}</code></span>
           <span style={{ opacity: 0.45 }}>·</span>
-          {updateInfo.ok === false ? (
+          {versionState === 'failed' ? (
             <span style={{ opacity: 0.55 }}>{copy.updateFailed}</span>
-          ) : updateInfo.update_available ? (
+          ) : versionState === 'available' ? (
             <button type="button" style={{ ...S.btn, padding: '2px 10px' }} disabled={updating}
               onClick={() => { void runUpdate(); }}>
-              {updating ? copy.updateBusy : copy.update}
+              {updating ? copy.updateBusy : `${copy.update} · ${updateInfo.latest}`}
             </button>
           ) : (
-            <span style={{ opacity: 0.55 }}>{copy.updateNone}</span>
+            <span style={{ opacity: 0.65 }}>{versionState === 'current' ? copy.updateNone : versionState === 'ahead' ? copy.updateAhead : copy.updateUnknown}</span>
           )}
           {updateNote !== '' && <span style={{ fontSize: 11.5, opacity: 0.7 }}>{updateNote}</span>}
         </div>
       )}
+      <DoctorPanel get={get} copy={copy} onVersions={setUpdateInfo} />
       {config && (<>
         <div style={S.group}>{copy.groupDispatch}</div>
         {block(copy.cardProject, (<>
@@ -1422,6 +1394,13 @@ function WorkersPanel({ ctx }: { ctx: any }) {
           <label style={{ ...S.field, flexDirection: 'row' as const, alignItems: 'center', gap: 6, paddingBottom: 5 }} title={copy.escalateHint}>
             <input type="checkbox" checked={!!config.escalate_on_failure} onChange={(e) => field('escalate_on_failure', e.target.checked)} />
             <span style={{ fontSize: 12 }}>{copy.escalate}</span></label>
+          <label style={S.field}>
+            <span style={{ ...S.row, fontSize: 12, gap: 4 }}>
+              <input type="checkbox" checked={config.queue_if_busy !== false} onChange={(e) => field('queue_if_busy', e.target.checked)} />
+              {copy.queueOption}
+            </span>
+            <span style={S.settingDesc}>{copy.queueHint}</span>
+          </label>
           <label style={S.field}><span style={S.fieldLabel}>{copy.presetFlash}</span>
             <CustomSelect value={config.preset_flash ?? 'default'} onChange={(v) => field('preset_flash', v)} options={presetOptions} /></label>
           <label style={S.field}><span style={S.fieldLabel}>{copy.presetPro}</span>
@@ -1459,6 +1438,19 @@ function WorkersPanel({ ctx }: { ctx: any }) {
               onKeyDown={(e: any) => { if (e.key === 'Enter') e.currentTarget.blur(); }} /></label>
         </>))}
 
+        {block({ t: copy.taskNotices, d: copy.panelNoticesHint }, (<>
+          <label style={{ ...S.row, fontSize: 12, gap: 4 }}>
+            <input type="checkbox" checked={config.notify_jobs !== false} onChange={(e) => field('notify_jobs', e.target.checked)} />
+            {copy.panelNotices}
+          </label>
+          <label style={{ ...S.row, fontSize: 12, gap: 4, opacity: desktopAvailable ? 1 : 0.6 }} title={copy.desktopNoticesHint}>
+            <input type="checkbox" checked={desktopNotices && desktopAvailable}
+              disabled={!desktopAvailable}
+              onChange={(e) => { setDesktopNotices(e.target.checked); persistLocalFlag(DESKTOP_NOTICE_KEY, e.target.checked); }} />
+            {copy.desktopNotices}
+            {!canNotifyDesktop() && <span style={S.settingDesc}>{copy.desktopNoticesHint}</span>}
+          </label>
+        </>), false)}
         <div style={S.group}>{copy.groupMultimodal}</div>
         {block(copy.cardMM, (<>
           <label style={S.field}><span style={S.fieldLabel}>{copy.visionProvider}</span>
@@ -1619,135 +1611,14 @@ function WorkersPanel({ ctx }: { ctx: any }) {
 
       {notice !== '' && <div style={{ fontSize: 12, opacity: 0.8, whiteSpace: 'pre-wrap' }}>{notice}</div>}
 
-      {tab === 'history' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <div style={{ ...S.statGrid }} role="status" aria-live="polite">
-              {historyStatItems(historyAgg, copy).map(({ key, label, value }) => (
-                <div key={key} style={S.stat}>
-                  <span style={S.statLabel}>{label}</span>
-                  <strong style={S.statValue}>{value}</strong>
-                </div>
-              ))}
-            </div>
-            <span style={{ flex: 1 }} />
-            <button type="button" style={{ ...S.btn, padding: '4px 10px', alignSelf: 'center', flexShrink: 0 }}
-              disabled={historyLoading} onClick={loadHistory}>
-              {historyLoading ? copy.loading : copy.historyRefresh}
-            </button>
-          </div>
-          {historyLoading && historyRows.length === 0 ? (
-            <div style={{ opacity: 0.55, fontSize: 12 }}>{copy.loading}</div>
-          ) : historyRows.length === 0 ? (
-            <div style={S.emptyBox}>
-              <div style={S.emptyTitle}>{copy.historyEmpty}</div>
-              <div style={S.emptyHint}>{copy.historyEmptyHint}</div>
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {historyDays.map((group) => {
-                const open = group.day === historyDay;
-                const label = group.day === 'unknown'
-                  ? copy.historyUnknownDay
-                  : group.day === todayKey ? `${copy.historyToday} · ${group.day}`
-                  : group.day;
-                return (
-                  <div key={group.day} style={{ border: '1px solid rgba(128,128,128,0.16)', borderRadius: 10, overflow: 'hidden' }}>
-                    <button type="button" aria-expanded={open}
-                      onClick={() => setHistoryDay(open ? null : group.day)}
-                      style={{
-                        display: 'flex', alignItems: 'center', gap: 8, width: '100%', boxSizing: 'border-box',
-                        padding: '8px 12px', border: 'none', background: 'rgba(128,128,128,0.05)',
-                        color: 'inherit', cursor: 'pointer', fontSize: 12.5, fontWeight: 600, textAlign: 'left',
-                      }}>
-                      <span aria-hidden="true" style={{ fontSize: 11, width: 12, flexShrink: 0, textAlign: 'center', opacity: 0.85 }}>{open ? '▾' : '▸'}</span>
-                      <span style={{ whiteSpace: 'nowrap' }}>{label}</span>
-                      <span style={{ fontSize: 11, fontWeight: 400, opacity: 0.6 }}>{copy.historyDayCount(group.count)}</span>
-                    </button>
-                    {open && (
-                      <div style={{ overflowX: 'auto', padding: '0 10px' }}>
-                        <table style={{ borderCollapse: 'collapse', width: '100%', minWidth: 482, tableLayout: 'fixed', fontSize: 12 }}>
-                          <colgroup>
-                            <col style={{ width: 50 }} />
-                            <col style={{ width: 74 }} />
-                            <col style={{ width: 44 }} />
-                            <col />
-                            <col style={{ width: 132 }} />
-                            <col style={{ width: 56 }} />
-                          </colgroup>
-                          <thead>
-                            <tr style={{ textAlign: 'left', background: 'rgba(128,128,128,0.06)', opacity: 0.72 }}>
-                              {[copy.historyTime, copy.historyStatus, copy.historyTier, copy.historyTask, copy.historyModel, copy.historyCost].map((h) => (
-                                <th key={h} style={{ padding: '6px 6px', fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{h}</th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {group.items.map((r: any) => {
-                              const start = Date.parse(r.startedAt ?? '');
-                              const end = Date.parse(r.endedAt ?? '');
-                              const secs = Number.isFinite(start) && Number.isFinite(end) && end >= start ? formatElapsed((end - start) / 1000) : '—';
-                              const status = historyStatusMeta(typeof r.status === 'string' ? r.status : '');
-                              const modelText = typeof r.model === 'string' ? r.model : '—';
-                              const effortText = typeof r.effort === 'string' ? r.effort : '';
-                              const model = `${modelText}${effortText ? ` @${effortText}` : ''}`;
-                              const task = typeof r.task === 'string' ? r.task : (r.task === null || r.task === undefined ? '' : JSON.stringify(r.task));
-                              const tierText = typeof r.tier === 'string' ? r.tier : (r.tier === null || r.tier === undefined ? '—' : JSON.stringify(r.tier));
-                              return (
-                                <tr key={r.id} style={{ borderTop: '1px solid rgba(128,128,128,0.14)', transition: 'background 120ms ease' }}
-                                  onMouseEnter={(e: any) => { e.currentTarget.style.background = 'rgba(128,128,128,0.05)'; }}
-                                  onMouseLeave={(e: any) => { e.currentTarget.style.background = 'transparent'; }}>
-                                  <td style={{ padding: '6px 6px', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums', opacity: 0.8 }}
-                                    title={r.endedAt || r.startedAt ? new Date(r.endedAt ?? r.startedAt).toLocaleString() : undefined}>{historyTime(r.endedAt ?? r.startedAt)}</td>
-                                  <td style={{ padding: '6px 6px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: status.color }}>
-                                      <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', background: 'currentColor', flexShrink: 0 }} />
-                                      {status.label}
-                                    </span>
-                                  </td>
-                                  <td style={{ padding: '6px 6px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{tierText}</td>
-                                  <td style={{ padding: '6px 8px', minWidth: 0, overflow: 'hidden' }}
-                                    onMouseEnter={(e: any) => {
-                                      if (!task) return;
-                                      const rect = e.currentTarget.getBoundingClientRect();
-                                      setHoverTask({
-                                        id: r.id, text: task, source: 'history',
-                                        right: Math.max(8, window.innerWidth - rect.right),
-                                        top: rect.bottom + 4,
-                                        bottom: window.innerHeight - rect.top + 4,
-                                        flip: rect.top < 240,
-                                      });
-                                    }}
-                                    onMouseLeave={() => setHoverTask(null)}>
-                                    <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{task || '—'}</div>
-                                  </td>
-                                  <td style={{ padding: '6px 6px', minWidth: 0, overflow: 'hidden' }} title={model}>
-                                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 4, minWidth: 0 }}>
-                                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{modelText}</span>
-                                      {effortText && <span style={{ flexShrink: 0, fontSize: 10.5, opacity: 0.55 }}>@{effortText}</span>}
-                                    </div>
-                                  </td>
-                                  <td style={{ padding: '6px 6px', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{secs}</td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
+      <HistoryPanel active={tab === 'history'} get={get} post={post} copy={copy} />
 
       {tab === 'workers' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
             <div style={{ ...S.section, margin: 0 }}>{copy.jobs}</div>
             {runningJobs > 0 && <span style={S.chip(true)}>{copy.runningCount(runningJobs)}</span>}
+            {queuedJobs > 0 && <span style={S.chip(false)}>{copy.queuedCount(queuedJobs)}</span>}
             <span style={{ flex: 1 }} />
             <span style={{ fontSize: 11, opacity: 0.5 }}>{copy.liveHint}</span>
           </div>
@@ -1760,14 +1631,13 @@ function WorkersPanel({ ctx }: { ctx: any }) {
         </div>
       ) : (
         <div style={{ overflowX: 'auto', border: '1px solid rgba(128,128,128,0.16)', borderRadius: 10, padding: '0 10px' }}>
-          <table style={{ borderCollapse: 'collapse', width: '100%', tableLayout: 'fixed', minWidth: 800 }}>
+          <table style={{ borderCollapse: 'collapse', width: '100%', tableLayout: 'fixed', minWidth: 720 }}>
             <colgroup>
-              <col style={{ width: 64 }} /><col style={{ width: 58 }} /><col style={{ width: 72 }} />
-              <col style={{ width: 84 }} /><col style={{ width: 100 }} /><col style={{ width: 84 }} />
-              <col style={{ width: 338 }} />
+              <col /><col style={{ width: 90 }} /><col style={{ width: 102 }} /><col style={{ width: 82 }} />
+              <col style={{ width: 76 }} /><col style={{ width: 72 }} /><col style={{ width: 84 }} />
             </colgroup>
             <thead><tr>
-              {[copy.col.id, copy.col.source, copy.col.tier, copy.col.status, copy.col.progress, copy.col.tokens, copy.col.task].map((h) => (
+              {[copy.col.task, copy.col.status, copy.col.progress, copy.col.tokens, copy.col.id, copy.col.source, copy.col.tier].map((h) => (
                 <th key={h} style={{ ...S.tight, fontSize: 11, opacity: 0.55, fontWeight: 500 }}>{h}</th>
               ))}
             </tr></thead>
@@ -1785,7 +1655,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
         <div style={{
           position: 'fixed', right: hoverTask.right, zIndex: 9999,
           ...(hoverTask.flip ? { top: hoverTask.top } : { bottom: hoverTask.bottom }),
-          minWidth: 260, maxWidth: 420, pointerEvents: 'none',
+          minWidth: 260, maxWidth: 'min(420px, 100vw - 16px)', boxSizing: 'border-box', pointerEvents: 'none', overflowWrap: 'anywhere',
           padding: '8px 12px', borderRadius: 8,
           border: '1px solid rgba(128,128,128,0.35)',
           background: 'Canvas', color: 'CanvasText',
@@ -1816,8 +1686,11 @@ function WorkspaceGroup({ group, locks, copy, renderRow }: {
   const [collapsed, toggle] = useWorkspaceCollapse(wsKey);
   // Settled rows start folded away; the choice is remembered per workspace.
   const [finishedCollapsed, toggleFinished] = useCollapseSection(`finished-jobs.${wsKey}`, true);
-  const active = group.jobs.filter((j) => j.status === 'running' || j.status === 'orphaned' || j.status === 'needs_input');
-  const finished = group.jobs.filter((j) => j.status !== 'running' && j.status !== 'orphaned' && j.status !== 'needs_input');
+  // A failed link needs an action even after the task has finished.
+  const visible = (j: any) => j.status === 'running' || j.status === 'orphaned' || j.status === 'needs_input' || j.project?.status === 'failed';
+  const active = group.jobs.filter(visible);
+  const finished = group.jobs.filter((j) => !visible(j));
+  const waiting = group.jobs.filter(isQueued).length;
   const badge = lockBadgeOf(locks, group.cwd, copy);
   return (<>
     <tr>
@@ -1834,6 +1707,8 @@ function WorkspaceGroup({ group, locks, copy, renderRow }: {
           )}
           <span style={{ fontSize: 11, opacity: 0.65 }}>（{group.jobs.length}）</span>
           {group.jobs.some((j) => j.status === 'needs_input') && <span style={{ color: '#d29922', fontSize: 11 }}>{copy.statusNeedsInput}</span>}
+          {waiting > 0 && <span style={S.muted}>{copy.queuedCount(waiting)}</span>}
+          {collapsed && group.jobs.some((j) => j.project?.status === 'failed') && <span style={{ color: '#d97706' }}>{copy.projectFailed}</span>}
           <span style={{ flex: 1 }} />
           {badge && (
             <span title={badge.title}
@@ -1889,10 +1764,10 @@ export function apply(ctx: any): void {
     const poll = async () => {
       if (document.visibilityState !== 'visible') return;
       try {
-        const r = await (await fetch(`${API}/jobs`, { cache: 'no-store' })).json();
+        const r = await (await fetch(API + JOB_SUMMARY, { cache: 'no-store' })).json();
         // WPC10: jobs whose writer process is already gone are orphans, not
         // live work — do not let them inflate the badge.
-        const n = r.ok ? (r.jobs ?? []).filter((j: any) => j.status === 'running' && j.originWriterAlive !== false).length : 0;
+        const n = r.ok ? (r.jobs ?? []).filter(isExecuting).length : 0;
         if (n !== runningCount) {
           runningCount = n;
           // Do NOT re-register here: a new slot entry identity remounts the

@@ -19,7 +19,7 @@
 // output to the build machine's node version.
 
 import { build } from 'esbuild';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,6 +29,7 @@ mkdirSync(join(ROOT, 'lib'), { recursive: true });
 await build({
   entryPoints: [join(ROOT, 'src', 'server.mjs')],
   bundle: true,
+  define: { __DSH_BUILD_VERSION__: JSON.stringify(JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version) },
   platform: 'node',
   format: 'esm',
   packages: 'bundle',

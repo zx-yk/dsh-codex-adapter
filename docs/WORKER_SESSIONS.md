@@ -102,13 +102,45 @@ so existing behaviour is unchanged.
 
 Both dispatch tools accept `idempotency_key`. A retry carrying the same key
 returns the original job (`duplicate: true`) instead of starting a second
-writer in the workspace.
+writer in the workspace. Reuse a key only for the same logical request.
+The Hub keeps this mapping for jobs in its live registry.
+
+If a reply is lost, the MCP checks the job list using this key. An unresolved
+request appears in `dsh_worker_status` as `kind: "pending-dispatch"` with
+`status: "unknown"`. Keep the same MCP process open and check status again
+after reconnecting. The adapter preserves the worktree. Only after verifying
+that no job started, pass the key as `release_pending` to `dsh_worker_status`
+to clear the pending entry. This does not delete the worktree. An older Hub
+may lack the request identifier needed to reconcile a continuation.
+
+## Workspace queue
+
+On an updated MCP and Hub, ordinary dispatches wait by default for writers
+in the same, parent or child directory. The real job id is immediately usable
+for status and cancellation. While waiting it has `status: "running"`,
+`queued: true`, a one-based `queue_position` and a `waiting_for` job id.
+The runtime deadline starts on admission. A lease, when requested, still needs
+renewal. A caller's wait can expire earlier. Keep polling that job id.
+
+Set `queue_if_busy: false` per dispatch or globally for an immediate conflict.
+Workflow steps wait. Schedules, event hooks, continuations, standalone workers
+and CLI workers report a conflict immediately. The queue lives in the Hub
+process. A client disconnect leaves it running. Restarting the Hub ends it.
+
+## Workflow progress
+
+Start, approve and resume return a snapshot after a short wait. Poll
+`dsh_workflow_status` with the original `run_id` while the run is active.
+For an interrupted run, resume checks the live registry and history before
+acting on its original job id. An unresolved step stays interrupted.
+An isolated step reports the branch and checkout in its `worktree` field.
+A retry can reuse that checkout, including edits from a failed attempt.
 
 ## Roles and isolation
 
 - `role: "reviewer"` runs the worker read-only using the host mechanisms: a durable `sandbox/mode` event pins the session to `read-only`, and the write tools (`write`, `edit`, `apply_patch`, `str_replace_editor`) are removed from the model's tool list. The default role is `developer`. The job view carries `role`. Reviewer is enforced in **hub mode only**; the standalone runtime and external CLI profiles have no host sandbox, so they refuse `role: "reviewer"` instead of silently running a writer.
 - `allow_concurrent_cwd: true` is read-only fan-out and **requires** `role: "reviewer"`. A concurrent developer is refused (both in the MCP server and in the hub registry), because two writers in one tree corrupt it.
-- `isolation: "worktree"` (hub and standalone) creates a fresh git worktree + branch for the dispatch and runs the worker there instead of in the shared checkout. The result carries `worktree: { path, branch, base_commit, repository_root }`. The worktree is left in place: merge the branch or remove it with `dsh_worker_worktree` (`action: "remove"`). Requires a git checkout with at least one commit. External CLI workers (`worker=...`) refuse `isolation: "worktree"`; a failed start removes the worktree it created, and an escalation retry reuses the same worktree instead of creating a second branch.
+- `isolation: "worktree"` (hub and standalone) creates a fresh git worktree + branch for the dispatch and runs the worker there instead of in the shared checkout. The result carries `worktree: { path, branch, base_commit, repository_root }`. The worktree is left in place: merge the branch or remove it with `dsh_worker_worktree` (`action: "remove"`). Requires a git checkout with at least one commit. External CLI workers (`worker=...`) refuse `isolation: "worktree"`; a confirmed rejection removes the unused checkout. Escalation reuses the checkout.
 - `dsh_worker_worktree` lists the worktrees of a repository (`action: "list"`) or removes one (`action: "remove"`).
 
 ## Sidebar projects
@@ -126,6 +158,11 @@ In **Global configuration → Dispatch**, choose **Create a project per working 
 absolute directory and defaults to `~/.config/dsh-adapter/projects/codex-tasks`
 when blank. The adapter creates missing directories. `project_name` applies
 only when creating a project. Existing projects and sessions are left in place.
+A new session gets its initial title from the first line of the task. A
+continuation keeps the session name and gets its own job title. If attachment
+fails, the job has a separate `project.status` of `failed`. Retry from the
+board, history, or `POST /jobs/{id}/attach-project`. This reuses the recorded
+session and project path without asking the model to work again.
 
 ## Workspace change summaries
 
@@ -179,4 +216,14 @@ by `message_id`; `action="edit"` replaces its text; `action="clear"` empties
 both queues in one call (native `inbox.clear()`, falling back to removing each
 pending id where the host has no `clear`). A claimed message can no longer be
 changed. `dsh_worker_history` queries the durable task history
-across restarts with optional tier/status/source filters.
+across restarts. Filter by `tier`, `status`, `source`, `project`, `model`,
+or `q` for keywords, paths and ids. Use ISO 8601 start bounds `from` (inclusive)
+and `to` (exclusive). With `sessionId`, results run from the first job to its
+continuations. The `continued_from` field identifies the parent. The saved
+`message_log` includes the last 20 steering entries per job.
+
+Statistics cover the entire filtered set. `byProject`, `byModel` and `byDay`
+include terminal job counts and input, output and reasoning tokens. Dates
+use the Hub's local time zone. Success rate is the number of completed jobs
+divided by all matching terminal jobs. Older records without a project use
+the checkout path. The history is bounded by 2,000 records and 8 MiB.

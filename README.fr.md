@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Version actuelle du plugin : <code data-adapter-version>0.2.38</code> &middot; Testé avec DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Version actuelle du plugin : <code data-adapter-version>0.2.39</code> &middot; Testé avec DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -58,7 +58,7 @@ Les workers apparaissent comme des subagents normaux dans Claude Code / Codex / 
 
 ### 🏛️ Sessions DSH dans l'hôte
 
-Avec le bundle installé dans un profil DSH, chaque worker est une session DSH de première classe : visible dans la Web UI, regroupée par répertoire de travail, montée avec le preset Agent que vous choisissez par tier. Sans DSH en cours d'exécution, l'envoi retombe sur un runtime DSH standalone, donc les environnements CI et headless fonctionnent toujours.
+Chaque worker du Hub dispose de sa propre session DSH avec le préréglage du niveau choisi. Les nouvelles sessions sont regroupées par défaut dans le projet `Codex Tasks`. Les opérations sur les fichiers et les verrous restent propres au répertoire de travail de chaque tâche.
 
 </td>
 <td width="50%">
@@ -74,7 +74,7 @@ Les modèles de DSH sont uniquement textuels. `describe_image` préfère désorm
 
 ### 🛡️ Garde-fous d'envoi
 
-Chaque envoi est vérifié avant que quoi que ce soit ne soit lancé. L'imbrication worker→worker est plafonnée à une profondeur de chaîne d'origine de 3 et les cycles sont refusés ; un second worker sur un espace de travail qu'un autre job détient déjà est refusé avec les informations du détenteur — jamais mis en file silencieusement. Les refus sont des erreurs lisibles : attendez ou recadrez, ne contournez pas.
+Par défaut, les workers peuvent s’imbriquer sur trois niveaux. Les cycles sont refusés. Si le répertoire de travail est occupé, le Hub place les tâches d’écriture suivantes en file d’attente. Le panneau indique leur position.
 
 </td>
 <td width="50%">
@@ -110,7 +110,7 @@ Claude Code / Codex / Antigravity / Grok (orchestrator, keeps its own model)
   └─ ds-flash / ds-pro  ← native subagent shell (progress shows in the host's task UI)
        └─ MCP: dsh_run_worker(tier, effort, cwd, worker=)
             ├─ worker="agy"/"grok" → that external CLI runs the task (explicit opt-in)
-            ├─ hub reachable → session inside DSH (visible in the Web UI, grouped by cwd)
+            ├─ Hub accessible → session DSH dans le projet commun par défaut
             └─ otherwise     → dsh-jsonrpc-agent runtime (worker.cordis.yml)
                  └─ DeepSeek V4 Flash / Pro (DSH SDK, event stream → progress and token stats)
 ```
@@ -375,10 +375,10 @@ La progression est simultanément répliquée dans `~/.config/dsh-adapter/status
 
 ## Garde-fous d'envoi
 
-Chaque envoi est vérifié avant que quoi que ce soit ne soit lancé — les refus sont des erreurs lisibles, jamais des files d'attente silencieuses :
+Les anciennes versions du Hub, les workers autonomes et les CLI externes refusent les tâches d’écriture en cas de conflit de répertoires.
 
 - **Chaîne d'origine** : chaque envoi ajoute un saut à la chaîne d'origine worker→worker. Une imbrication plus profonde que la limite (`origin_depth_limit`, 3 par défaut) est refusée, tout comme tout cycle (le même backend + cwd apparaissant deux fois) — le garde-fou qui arrête l'auto-amplification récursive des workers.
-- **Verrou consultatif cwd** : un seul worker en cours par espace de travail. Un second envoi dans un espace de travail détenu est refusé avec l'identifiant de job du détenteur, son backend et son heure de démarrage — attendez qu'il se termine, annulez-le avec `dsh_worker_cancel`, ou passez `allow_concurrent_cwd: true` (tâches en lecture seule uniquement). (requiert désormais role: "reviewer", mode hub uniquement)
+- **Écritures dans le répertoire de travail.** Par défaut, le Hub met les écritures en attente. Utilisez `queue_if_busy: false` pour refuser immédiatement une tâche en cas de conflit. Les accès parallèles avec `allow_concurrent_cwd: true` sont réservés aux tâches en lecture seule en mode Hub avec `role: "reviewer"`.
 
 ## Playbook d'envoi
 
@@ -450,7 +450,7 @@ Deux méthodes d'intégration :
 Ce package est aussi un bundle DSH valide (`dsh.bundle` + `cordis.patch.yml`). Après installation dans un profil DSH Web avec `dsh plugin add dsh-adapter` :
 
 - **Les sessions worker deviennent des citoyens de première classe** : elles s'exécutent comme des sessions de première classe dans l'hôte DSH (`agents.create` + cascade modèle/effort par session + preset par défaut), apparaissent dans la liste des sessions de la Web UI et peuvent être ouvertes à tout moment pour voir l'exécution complète
-- **Organisation par répertoire de travail** : gérez les sessions worker par cwd dans la Web UI
+- **Regroupement des sessions.** Utilisez `project_mode: "per-cwd"` pour regrouper les nouvelles sessions par répertoire de travail. Les sessions existantes restent dans leur projet. [En savoir plus sur les sessions des workers](./docs/WORKER_SESSIONS.md)
 - **API loopback** :
   - `POST/GET /_dsh/dsh-adapter/jobs` : lancer des tâches, lister, long-poll des résultats, annuler
   - `GET /_dsh/dsh-adapter/ping` : health check (le shim MCP l'utilise pour détecter si le hub fonctionne)

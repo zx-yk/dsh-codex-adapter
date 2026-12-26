@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code data-adapter-version>0.2.38</code> &middot; Requires DSH <code>0.2.2-rc.1+</code> running (hub mode)</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Latest: <code data-adapter-version>0.2.39</code> &middot; Requires DSH <code>0.2.2-rc.1+</code> running (hub mode)</sub>
 </p>
 
 <p align="center">
@@ -219,6 +219,9 @@ npm run caps:sync -- --provider <id> --write   # write them into the DSH profile
 |---|---|---|
 | `mode` | `hub` | `hub` requires DSH; `auto` falls back to standalone; `standalone` never uses the hub |
 | `default_tier` | `flash` | Tier used when a dispatch does not name one |
+| `project_mode` | `single` | Group sessions under Codex Tasks, or use `per-cwd` to group by directory |
+| `queue_if_busy` | `true` | Wait for overlapping Hub writers. A dispatch may override this value. |
+| `notify_jobs` | `true` | Show completion, failure, timeout and input requests in the panel |
 | `default_effort` | `high` | `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` |
 | `default_timeout_seconds` | `1800` | Per-task cap (enforced by the hub) |
 | `stall_timeout_seconds` | `600` | Fail a hub job that emits no session event for this long |
@@ -245,10 +248,12 @@ Pasted images stay visible in the conversation and reach a text-only model as a 
 
 ## Jobs, history and guardrails
 
-- **Live board** — grouped by workspace, with status, step, current tool, tokens and a per-job task cell. Click a row to expand its event stream (tool calls with arguments, results, assistant text) and keep it updating every 2s while the job runs.
-- **Durable history** — terminal jobs are appended once to `~/.config/dsh-adapter/history.jsonl` (2000 records / 8 MB cap) and served by `GET /history` with tier / status / source filters, paging and aggregates. Existing status shards are imported on first run.
-- **Version and updates** — the settings panel asks npm directly and shows just “Installed · Up to date”; when a newer version exists that status becomes an Update button, which updates the plugin through the host’s `pluginManager.updateBundle` (restart DSH to apply).
-- **Guardrails** — worker→worker nesting is capped by an origin chain (default depth 3), and a second writer on a workspace another job holds is refused with the holder's info instead of being queued. `allow_concurrent_cwd: true` is read-only fan-out and requires `role: "reviewer"` (hub mode); a concurrent developer is refused.
+- The **live board** shows the current step, tool, token usage and queue position. Expand a row to load its event stream. Optional desktop alerts work while the panel is loaded on a device with notification permission.
+- **History** filters by keyword, project, directory, status, date and model. Select an aggregate to inspect the jobs behind it. A session shows its initial job, steering messages and follow-ups. The history file keeps recent jobs within 2,000 rows and 8 MiB.
+- **Dispatch recovery** checks the original request after a lost reply. Use `dsh_worker_status` for unresolved requests. Retry project attachment from the board or history without replaying the task.
+- **Workflows** return a run id for long tasks. Poll `dsh_workflow_status` for progress. Isolated steps run in Git worktrees. Resume checks existing job ids before dispatch.
+- **Diagnostics** compare installed, Hub, connected MCP and latest npm versions. They check the model catalog without making a paid request. Restart DSH and the MCP client after updating.
+- **Concurrency** limits worker nesting to three levels by default. New Hub requests wait for an active writer in the same directory or a parent or child. Their runtime starts after the wait. Set `queue_if_busy: false` for immediate refusal. Only `role: "reviewer"` can opt into `allow_concurrent_cwd: true`.
 - **Route trust** — every hub HTTP route first asks DSH's `ctx.connection.requestRejection()` for a verdict (Host/Origin fence plus browser authentication), so a page open in the user's browser cannot drive the loopback API. The bundled MCP client is loopback-only and sends no browser markers, so its local channel keeps working.
 
 ## Architecture

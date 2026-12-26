@@ -16,6 +16,39 @@ async function view() {
   return mod;
 }
 
+test('queued jobs follow the holder in queue order and never look stalled or claim the folder', loadOpts, async () => {
+  const { isExecuting, isQueued, groupJobs, statusInfoOf, workspaceLocks, heldWorkspaces } = await view();
+  const holder = { id: 'h', cwd: '/a', status: 'running' };
+  const first = { ...holder, id: 'q1', queued: true, queue_position: 1, waiting_for: 'h', staleSeconds: 500 };
+  const second = { ...first, id: 'q2', queue_position: 2 };
+  const jobs = [second, first, holder];
+  assert.deepEqual(jobs.filter(isExecuting), [holder]);
+  assert.deepEqual(jobs.filter(isQueued), [second, first]);
+  assert.deepEqual(groupJobs(jobs)[0].jobs, [holder, first, second]);
+  assert.deepEqual(heldWorkspaces(jobs)[0].jobs, [holder]);
+  assert.deepEqual(workspaceLocks(jobs).map((lock) => lock.holder.jobId), ['h']);
+  const status = statusInfoOf(first, { statusQueued: (n) => 'queued ' + n, queueWait: (id) => 'waiting ' + id });
+  assert.equal(status.label, 'queued 1');
+  assert.equal(status.title, 'waiting h');
+  assert.equal(statusInfoOf({ status: 'failed', stopReason: 'timeout' }, { statusTimeout: 'timeout' }).label, 'timeout');
+});
+
+test('alerts suppress old snapshots but include short jobs and new status transitions exactly once', loadOpts, async () => {
+  const { jobNoticeChanges } = await view();
+  const old = { id: 'old', status: 'done', startedAt: new Date(0).toISOString() };
+  const live = { ...old, id: 'live', status: 'running' };
+  const initial = jobNoticeChanges(null, [old, live], 1000);
+  assert.deepEqual(initial.changed, []);
+  const waiting = { ...live, status: 'needs_input' };
+  const short = { id: 'short', status: 'done', startedAt: new Date(2000).toISOString() };
+  const tick = jobNoticeChanges(initial.statuses, [waiting, short, { ...old, id: 'backfill' }], 1000);
+  assert.deepEqual(tick.changed, [waiting, short]);
+  const missed = jobNoticeChanges(tick.statuses, [], 1000);
+  assert.deepEqual(jobNoticeChanges(missed.statuses, [old, waiting, short], 1000).changed, []);
+  const failure = { ...waiting, status: 'failed', stopReason: 'timeout' };
+  assert.deepEqual(jobNoticeChanges(tick.statuses, [failure, short], 1000).changed, [failure]);
+});
+
 test('POSIX and Windows paths both yield their last component', loadOpts, async () => {
   const { basenameOf } = await view();
   assert.equal(basenameOf('/a/b/c/'), 'c');

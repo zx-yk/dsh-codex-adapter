@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; वर्तमान प्लगइन रिलीज: <code data-adapter-version>0.2.38</code> &middot; DSH <code>0.2.2-rc.1+</code> के साथ परीक्षित</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; वर्तमान प्लगइन रिलीज: <code data-adapter-version>0.2.39</code> &middot; DSH <code>0.2.2-rc.1+</code> के साथ परीक्षित</sub>
 </p>
 
 <p align="center">
@@ -58,7 +58,7 @@ DSH Adapter एक प्लगइन है [DeepSeek Harness](https://github.c
 
 ### 🏛️ इन-होस्ट DSH सेशन
 
-DSH प्रोफाइल में बंडल स्थापित होने के साथ, प्रत्येक कार्यकर्ता एक फर्स्ट-क्लास DSH सेशन है: वेब UI में दृश्यमान, कार्य निर्देशिका द्वारा समूहीकृत, आपके द्वारा प्रति टियर चुने गए एजेंट प्रीसेट के साथ माउंट किया गया। DSH चलाए बिना, डिस्पैच एक स्टैंडअलोन DSH रनटाइम पर वापस आता है, इसलिए CI और हेडलेस वातावरण अभी भी काम करते हैं।
+Hub के हर worker का अपना DSH सेशन होता है, जिसमें चुने हुए टियर का प्रीसेट लागू होता है। नए सेशन डिफ़ॉल्ट रूप से `Codex Tasks` प्रोजेक्ट में दिखते हैं। फ़ाइलों पर काम और लॉक के लिए हर टास्क की अपनी वर्किंग डायरेक्टरी इस्तेमाल होती है।
 
 </td>
 <td width="50%">
@@ -74,7 +74,7 @@ DSH के मॉडल केवल पाठ हैं। `describe_image` अ
 
 ### 🛡️ डिस्पैच गार्डरेल
 
-हर डिस्पैच की जांच कुछ भी शुरू होने से पहले होती है। worker→worker नेस्टिंग origin-chain गहराई 3 तक सीमित है और चक्र अस्वीकार किए जाते हैं; किसी ऐसे workspace पर दूसरा worker जिसे कोई दूसरा job पहले से रखता है, धारक की जानकारी के साथ अस्वीकार होता है — कभी चुपचाप कतार में नहीं डाला जाता। अस्वीकरण पठनीय त्रुटियां हैं: प्रतीक्षा करें या दायरा फिर तय करें, बायपास न करें।
+डिफ़ॉल्ट रूप से worker तीन स्तरों तक दूसरे worker को काम दे सकते हैं। चक्रीय अनुरोध अस्वीकार होते हैं। वर्किंग डायरेक्टरी व्यस्त हो तो Hub लिखने वाले अगले टास्क को कतार में रखता है। पैनल में कतार में उसकी जगह दिखती है।
 
 </td>
 <td width="50%">
@@ -110,7 +110,7 @@ Claude Code / Codex / Antigravity / Grok (orchestrator, keeps its own model)
   └─ ds-flash / ds-pro  ← native subagent shell (progress shows in the host's task UI)
        └─ MCP: dsh_run_worker(tier, effort, cwd, worker=)
             ├─ worker="agy"/"grok" → that external CLI runs the task (explicit opt-in)
-            ├─ hub reachable → session inside DSH (visible in the Web UI, grouped by cwd)
+            ├─ Hub उपलब्ध → डिफ़ॉल्ट रूप से साझा प्रोजेक्ट में DSH सेशन
             └─ otherwise     → dsh-jsonrpc-agent runtime (worker.cordis.yml)
                  └─ DeepSeek V4 Flash / Pro (DSH SDK, event stream → progress and token stats)
 ```
@@ -375,10 +375,10 @@ node src/install/cli.mjs grok
 
 ## डिस्पैच गार्डरेल
 
-हर डिस्पैच की जांच कुछ भी शुरू होने से पहले होती है — अस्वीकरण पठनीय त्रुटियां हैं, कभी मूक कतारें नहीं:
+डायरेक्टरी व्यस्त होने पर Hub के पुराने संस्करण, स्टैंडअलोन worker और बाहरी CLI लिखने वाले नए टास्क को तुरंत अस्वीकार करते हैं।
 
 - **Origin chain**: हर डिस्पैच worker→worker origin chain में एक hop जोड़ता है। सीमा से गहरी नेस्टिंग (`origin_depth_limit`, डिफ़ॉल्ट 3) अस्वीकार होती है, और कोई भी चक्र भी (वही backend + cwd दो बार आना) — वह रक्षक जो पुनरावर्ती worker स्व-विस्तार रोकता है।
-- **cwd advisory lock**: प्रति workspace एक चालू worker। किसी रखे गए workspace में दूसरा डिस्पैच धारक की job id, backend और प्रारंभ समय के साथ अस्वीकार होता है — उसके समाप्त होने की प्रतीक्षा करें, उसे `dsh_worker_cancel` से रद्द करें, या `allow_concurrent_cwd: true` दें (केवल पठन-मात्र कार्य)। (अब role: "reviewer" आवश्यक है, केवल hub मोड में)
+- **वर्किंग डायरेक्टरी में लिखना।** Hub डिफ़ॉल्ट रूप से लिखने वाले टास्क को कतार में रखता है। डायरेक्टरी व्यस्त होने पर टास्क तुरंत अस्वीकार करने के लिए `queue_if_busy: false` दें। `allow_concurrent_cwd: true` का इस्तेमाल केवल पढ़ने वाले टास्क के लिए Hub मोड में `role: "reviewer"` के साथ करें।
 
 ## डिस्पैच प्लेबुक
 
@@ -450,7 +450,7 @@ node src/install/cli.mjs grok
 यह पैकेज एक वैध DSH बंडल भी है (`dsh.bundle` + `cordis.patch.yml`)। `dsh plugin add dsh-adapter` के साथ DSH Web प्रोफाइल में स्थापित करने के बाद:
 
 - **कार्यकर्ता सेशन फर्स्ट-क्लास नागरिक बन जाते हैं**: DSH होस्ट में फर्स्ट-क्लास सेशन के रूप में चलें (`agents.create` + per-session मॉडल/effort वॉटरफॉल + डिफ़ॉल्ट प्रीसेट), Web UI सेशन सूची में दिखाई दें, किसी भी समय खोल सकते हैं पूर्ण निष्पादन देखने के लिए
-- **कार्य निर्देशिका द्वारा आयोजित करें**: Web UI में cwd द्वारा कार्यकर्ता सेशन का प्रबंधन करें
+- **सेशन का समूहीकरण।** नए सेशन को वर्किंग डायरेक्टरी के हिसाब से बाँटने के लिए `project_mode: "per-cwd"` चुनें। मौजूदा सेशन अपने पुराने प्रोजेक्ट में ही रहते हैं। [Worker सेशन के बारे में और जानें](./docs/WORKER_SESSIONS.md)
 - **Loopback API**:
   - `POST/GET /_dsh/dsh-adapter/jobs`: कार्य भेजें, सूची, लंबे-पोल परिणाम, रद्द करें
   - `GET /_dsh/dsh-adapter/ping`: स्वास्थ्य जांच (MCP shim यह निर्धारित करने के लिए उपयोग करता है कि hub चल रहा है या नहीं)

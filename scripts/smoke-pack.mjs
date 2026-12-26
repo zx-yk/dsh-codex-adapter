@@ -9,7 +9,7 @@
 //      @deepseek-ai/* package into node_modules (@deepseek-ai/* is host
 //      runtime only - the DSH host provides it, plain npm never must);
 //   4. both src/server.mjs and lib/server.mjs must answer initialize +
-//      tools/list with the full 6-tool roster and matching versions.
+//      tools/list with the full tool roster and matching versions.
 //
 // Why this exists: rc.1/rc.2 declared the whole @deepseek-ai/* stack as
 // REQUIRED peerDependencies. npm 7+ auto-installs peers, and the pinned
@@ -27,6 +27,7 @@
 // the test, not a step someone has to remember.
 //
 //   npm run smoke:pack
+//   node scripts/smoke-pack.mjs --tarball dist/previously-packed.tgz
 //
 // Deliberately NOT wired into prepack (npm pack runs prepack, and this
 // script calls npm pack itself - that would recurse). Run it explicitly as
@@ -35,10 +36,14 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { packageCli } from './package-cli.mjs';
+import { verifyInstalledFiles } from './release-artifact.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const { values: { tarball } } = parseArgs({ options: { tarball: { type: 'string' } } });
 const PKG_NAME = '@zoraxylia/dsh-codex-adapter';
 const EXPECTED_TOOLS = [
   'dsh_run_worker',
@@ -128,15 +133,10 @@ function fail(msg) {
 }
 
 function run(cmd, args, { cwd, timeoutMs = 300_000, env = {} } = {}) {
-  // Windows ships npm as a .cmd shim, which execFileSync cannot start without a
-  // shell. Run the bundled CLI through the current node binary instead, so the
-  // same code path works on Linux, macOS and Windows.
   if (cmd === 'npm') {
-    const npmCli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
-    if (existsSync(npmCli)) {
-      args = [npmCli, ...args];
-      cmd = process.execPath;
-    }
+    const [exe, ...prefix] = packageCli();
+    cmd = exe;
+    args = [...prefix, ...args];
   }
   try {
     return execFileSync(cmd, args, {
@@ -235,22 +235,25 @@ async function handshake(serverRel, label) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Pack the current tree. prepack runs smoke:mcp (rebuild + bundle
-//    assertions), so a stale or broken lib/server.mjs cannot get packed.
-console.log('[smoke:pack] 1/5 npm pack (prepack runs smoke:mcp first) ...');
-const packDir = mkdtempSync(join(tmpdir(), 'dsh-adapter-pack-'));
-tempDirs.push(packDir);
+// 1. Pack once, or use the release candidate exactly as supplied.
 // Hermetic npm cache: a shared ~/.npm cache can be stale, or (as seen on
 // the author's machine) hold root-owned leftovers from older npm versions,
 // which would fail this test with EPERM instead of testing the tarball.
 const cacheDir = mkdtempSync(join(tmpdir(), 'dsh-adapter-npm-cache-'));
 tempDirs.push(cacheDir);
-const packOut = run('npm', ['pack', '--cache', cacheDir, '--pack-destination', packDir], { cwd: ROOT, env: { npm_config_cache: cacheDir } });
-console.log(packOut.split('\n').slice(-6).join('\n'));
-const tarballs = readdirSync(packDir).filter((f) => f.endsWith('.tgz'));
-if (tarballs.length !== 1) fail('expected exactly one tarball in ' + packDir + ', found ' + JSON.stringify(tarballs));
-const tarballPath = join(packDir, tarballs[0]);
-console.log('[smoke:pack] tarball: ' + tarballPath + ' (' + statSync(tarballPath).size + ' bytes)');
+let tarballPath;
+if (tarball) {
+  tarballPath = resolve(tarball);
+  if (!existsSync(tarballPath)) fail('missing tarball: ' + tarballPath);
+} else {
+  const packDir = mkdtempSync(join(tmpdir(), 'dsh-adapter-pack-'));
+  tempDirs.push(packDir);
+  run('npm', ['pack', '--cache', cacheDir, '--pack-destination', packDir], { cwd: ROOT, env: { npm_config_cache: cacheDir } });
+  const tarballs = readdirSync(packDir).filter((f) => f.endsWith('.tgz'));
+  if (tarballs.length !== 1) fail('expected exactly one tarball in ' + packDir + ', found ' + JSON.stringify(tarballs));
+  tarballPath = join(packDir, tarballs[0]);
+}
+console.log('[smoke:pack] 1/5 tarball: ' + tarballPath + ' (' + statSync(tarballPath).size + ' bytes)');
 
 // ---------------------------------------------------------------------------
 // 2. Install into a brand-new empty directory - the external-user scenario
@@ -279,7 +282,18 @@ console.log('[smoke:pack] node_modules/@deepseek-ai absent. top level: ' + readd
 // @deepseek-ai/* in peerDependencies at all (the 0.1.0-rc.3 fix for issue
 // #3). The host-runtime stack is documented in the inert dshHostRuntime
 // field instead, and that list is asserted here too.
-const installedPkg = JSON.parse(readFileSync(join(installDir, 'node_modules', PKG_NAME, 'package.json'), 'utf8'));
+const pkgDir = join(nmDir, PKG_NAME);
+const installedPkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'));
+const sourcePkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+if (installedPkg.name !== sourcePkg.name || installedPkg.version !== sourcePkg.version) {
+  fail(`expected ${sourcePkg.name}@${sourcePkg.version}, installed ${installedPkg.name}@${installedPkg.version}`);
+}
+if (tarball) {
+  const [manifest] = JSON.parse(run('npm', ['pack', '--dry-run', '--ignore-scripts', '--json', '--cache', cacheDir], { cwd: ROOT }));
+  try { verifyInstalledFiles(ROOT, pkgDir, manifest.files); }
+  catch (err) { fail(err.message); }
+  console.log(`[smoke:pack] all ${manifest.files.length} installed files match this checkout`);
+}
 for (const name of Object.keys(installedPkg.peerDependencies || {})) {
   if (name.startsWith('@deepseek-ai/')) {
     fail('peer ' + name + ' is still in peerDependencies - @deepseek-ai/* must be host runtime only (see dshHostRuntime)');
@@ -308,7 +322,6 @@ for (const rel of REQUIRED_FILES) {
 // Every shipped README carries the plugin version in a stable marker. Checking
 // only README.md is how 13 translations kept advertising DSH 0.1.1-rc.1 and
 // README.zh.md kept saying 0.1.22 while the package was at 0.2.8.
-const pkgDir = join(installDir, 'node_modules', PKG_NAME);
 const readmes = readdirSync(pkgDir).filter((f) => /^README(\.[A-Za-z-]+)*\.md$/.test(f)).sort();
 if (readmes.length < 15) {
   fail('packed tarball ships only ' + readmes.length + ' README files; expected README.md plus 14 translations');

@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Geçerli eklenti sürümü: <code data-adapter-version>0.2.38</code> &middot; DSH <code>0.2.2-rc.1+</code> ile test edildi</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Geçerli eklenti sürümü: <code data-adapter-version>0.2.39</code> &middot; DSH <code>0.2.2-rc.1+</code> ile test edildi</sub>
 </p>
 
 <p align="center">
@@ -58,7 +58,7 @@ Worker'lar Claude Code / Codex / Antigravity / Grok'ta normal subagent'lar olara
 
 ### 🏛️ Host İçi DSH Oturumları
 
-Bundle bir DSH profiline kurulduğunda, her worker birinci sınıf bir DSH oturumudur: Web UI'da görünür, çalışma dizinine göre gruplanır ve tier başına seçtiğiniz Agent preset'iyle bağlanır. DSH çalışmıyorsa, gönderim standalone bir DSH runtime'ına geri döner; böylece CI ve headless ortamlar çalışmaya devam eder.
+Her Hub worker’ı, seçilen kademenin ön ayarıyla kendi DSH oturumunu açar. Yeni oturumlar varsayılan olarak `Codex Tasks` projesinde toplanır. Dosya işlemleri ve kilitler her görevin kendi çalışma dizinini kullanır.
 
 </td>
 <td width="50%">
@@ -74,7 +74,7 @@ DSH'nin modelleri yalnızca metindir. `describe_image` artık key mevcut olduğu
 
 ### 🛡️ Gönderim Korkulukları
 
-Her gönderim, herhangi bir şey başlamadan önce kontrol edilir. worker→worker iç içe geçme, origin-chain derinliği 3 ile sınırlıdır ve döngüler reddedilir; başka bir işin zaten tuttuğu bir workspace üzerindeki ikinci bir worker, tutanın bilgileriyle reddedilir — asla sessizce sıraya alınmaz. Reddetmeler okunabilir hatalardır: bekleyin veya kapsamı yeniden belirleyin, atlamayın.
+Worker çağrıları varsayılan olarak en çok üç düzey iç içe geçebilir. Döngüsel çağrılar reddedilir. Çalışma dizini meşgulse Hub sonraki yazma görevlerini sıraya alır. Panelde her görevin sırasını görebilirsiniz.
 
 </td>
 <td width="50%">
@@ -110,7 +110,7 @@ Claude Code / Codex / Antigravity / Grok (orchestrator, keeps its own model)
   └─ ds-flash / ds-pro  ← native subagent shell (progress shows in the host's task UI)
        └─ MCP: dsh_run_worker(tier, effort, cwd, worker=)
             ├─ worker="agy"/"grok" → that external CLI runs the task (explicit opt-in)
-            ├─ hub reachable → session inside DSH (visible in the Web UI, grouped by cwd)
+            ├─ Hub erişilebilir → varsayılan olarak ortak projede DSH oturumu
             └─ otherwise     → dsh-jsonrpc-agent runtime (worker.cordis.yml)
                  └─ DeepSeek V4 Flash / Pro (DSH SDK, event stream → progress and token stats)
 ```
@@ -375,10 +375,10 @@ Kaldırma: `node src/install/cli.mjs uninstall-grok`
 
 ## Gönderim korkulukları
 
-Her gönderim, herhangi bir şey başlamadan önce kontrol edilir — reddetmeler okunabilir hatalardır, asla sessiz kuyruklar değildir:
+Eski Hub sürümleri, bağımsız worker’lar ve harici CLI’lar çalışma dizini çakıştığında yazma görevlerini hemen reddeder.
 
 - **Origin chain**: Her gönderim, worker→worker origin zincirine bir hop ekler. Sınırdan daha derin iç içe geçme (`origin_depth_limit`, varsayılan 3) reddedilir; aynı şekilde herhangi bir döngü de (aynı backend + cwd'nin iki kez görünmesi) — özyinelemeli worker kendi kendini büyütmesini durduran koruma.
-- **cwd advisory lock**: workspace başına bir çalışan worker. Tutulan bir workspace'e ikinci bir gönderim, tutanın iş kimliği, backend'i ve başlangıç zamanıyla reddedilir — bitmesini bekleyin, `dsh_worker_cancel` ile iptal edin veya `allow_concurrent_cwd: true` geçin (yalnızca salt okunur görevler). (artık role: "reviewer" gerektirir, yalnızca hub modu)
+- **Yazma sırası.** Hub varsayılan olarak yazma görevlerini dizin boşalana kadar sırada tutar. Çakışma durumunda görevi hemen reddetmek için `queue_if_busy: false` kullanın. `allow_concurrent_cwd: true` yalnızca Hub modunda `role: "reviewer"` ile yürütülen salt okunur görevler için geçerlidir.
 
 ## Gönderim playbook'u
 
@@ -450,7 +450,7 @@ Her gönderim, herhangi bir şey başlamadan önce kontrol edilir — reddetmele
 Bu paket aynı zamanda geçerli bir DSH bundle'ıdır (`dsh.bundle` + `cordis.patch.yml`). `dsh plugin add dsh-adapter` ile DSH Web profiline kurulduktan sonra:
 
 - **Worker oturumları birinci sınıf vatandaş olur**: DSH host'unda birinci sınıf oturumlar olarak çalışır (`agents.create` + oturum başına model/effort şelalesi + varsayılan preset), Web UI oturum listesinde görünür ve tam yürütmeyi görmek için istenildiği zaman açılabilir
-- **Çalışma dizinine göre düzenleme**: Web UI'da worker oturumlarını cwd'ye göre yönetin
+- **Oturumları gruplama.** Yeni oturumları çalışma dizinine göre gruplamak için `project_mode: "per-cwd"` ayarını kullanın. Mevcut oturumlar kendi projelerinde kalır. [Worker oturumları kılavuzu](./docs/WORKER_SESSIONS.md)
 - **Loopback API**:
   - `POST/GET /_dsh/dsh-adapter/jobs`: görev başlatma, listeleme, sonuçları long-poll ile bekleme, iptal
   - `GET /_dsh/dsh-adapter/ping`: sağlık kontrolü (MCP shim, hub'ın çalışıp çalışmadığını anlamak için bunu kullanır)

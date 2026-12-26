@@ -1,0 +1,183 @@
+// The real hub's HTTP routes, disk locks and two stdio MCP processes. Only the
+// DSH agent is simulated. All state (including the hub token) lives in HOME.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+function gate() {
+  let open;
+  const promise = new Promise((resolve) => { open = resolve; });
+  return { promise, open };
+}
+
+test('two MCP processes share one Hub job per key and respect the Hub workspace lock', { timeout: 60_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-two-mcp-'));
+  const cwd = join(home, 'repo');
+  const lockDir = join(home, 'locks');
+  const env = {
+    HOME: home, USERPROFILE: home, TEMP: home, TMP: home, LOCALAPPDATA: home, CLAUDECODE: '1',
+    DSH_ADAPTER_LOCK_DIR: lockDir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, 'gitconfig'),
+  };
+  Object.assign(process.env, env);
+  mkdirSync(cwd);
+  const routes = [];
+  const clients = [];
+  const runs = [];
+  const dispatched = gate();
+  const flushing = gate();
+  const flushed = gate();
+  let releaseHost, releaseRoutes, failBeforeStart = true, dropReply = false, posts = 0;
+  const server = createServer((req, res) => {
+    const path = req.url.split('?')[0];
+    const route = routes.find((r) => r.kind === 'exact' ? r.path === path : path.startsWith(r.path));
+    if (!route) return res.writeHead(404).end();
+    if (req.method === 'POST' && path.endsWith('/jobs')) {
+      if (!failBeforeStart && ++posts === 10) dispatched.open();
+      if (dropReply) res.end = () => res.destroy();
+    }
+    return route.handler(req, res);
+  });
+  t.after(async () => {
+    dispatched.open();
+    flushed.open();
+    for (const run of runs) run.finish();
+    await Promise.all(clients.map((client) => client.close()));
+    releaseRoutes?.();
+    await releaseHost?.();
+    server.close();
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+  git('init', '-q');
+  git('-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'init');
+  const branches = () => git('branch', '--list', 'dsh/*', '--format=%(refname:short)').split('\n').filter(Boolean);
+  const worktrees = () => readdirSync(join(home, '.dsh', 'worktrees', 'repo'));
+  const locks = () => !existsSync(lockDir) ? [] : readdirSync(lockDir).filter((f) => f.endsWith('.json'))
+    .map((f) => JSON.parse(readFileSync(join(lockDir, f), 'utf8')).jobId);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const webServer = { port: server.address().port, register: (route) => { routes.push(route); return () => {}; } };
+  const loader = {
+    async await() {
+      if (failBeforeStart) throw new Error('loader rejected this request');
+      // Keep registration in flight until both processes have submitted.
+      await dispatched.promise;
+    },
+  };
+  const get = (key) => key === 'loader' ? loader : undefined;
+  const agents = {
+    async create({ sessionId, setup }) {
+      const idle = gate();
+      const events = new Map();
+      const ctx = { get, on: (name, fn) => events.set(name, fn) };
+      const session = { id: sessionId };
+      let started = false;
+      const agent = {
+        ctx, session,
+        whenIdle: async () => { if (started) await idle.promise; },
+        followup() {
+          started = true;
+          const emit = events.get('session/event');
+          runs.push({ sessionId, finish() {
+            emit(session, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+            idle.open();
+          } });
+        },
+      };
+      await setup(ctx, agent);
+      return { agent, dispose: async () => idle.open() };
+    },
+  };
+  // Load modules only after setting the temporary profile: several capture it on import.
+  const { writeGlobalConfig } = await import('../src/install/install.mjs');
+  writeGlobalConfig({ mode: 'hub', flash_provider: 'test', flash_model: 'test', default_tier: 'flash' });
+  const { apply } = await import('../src/hub/index.mjs');
+  releaseHost = await apply({
+    get, agents, sessions: { async flush() { flushing.open(); await flushed.promise; } }, llm: { listProviders: () => [] },
+    inject(keys, fn) { releaseRoutes = fn({ webServer }); },
+    tools: { register: () => () => {} }, effect: (register) => register(), logger: { info() {}, warn() {} },
+  });
+  async function connect() {
+    const client = new Client({ name: 'process-' + clients.length, version: '1' });
+    clients.push(client);
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [fileURLToPath(new URL('../src/server.mjs', import.meta.url))],
+      env: { ...env, DSHPLUGIN_ADAPTER_HUB: 'http://127.0.0.1:' + webServer.port },
+    }));
+    return async (name, args = {}) => {
+      const result = await client.callTool({ name, arguments: args });
+      assert.ok(!result.isError, result.content[0].text);
+      return JSON.parse(result.content[0].text);
+    };
+  }
+  const [a, b] = await Promise.all([connect(), connect()]);
+  const spawn = 'dsh_spawn_worker';
+  const status = 'dsh_worker_status';
+  const result = 'dsh_worker_result';
+  const isolated = { task: 'first', cwd, isolation: 'worktree', idempotency_key: 'one' };
+
+  const refused = await Promise.all([a(spawn, isolated), b(spawn, isolated)]);
+  for (const rejection of refused) assert.match(rejection.error, /loader rejected/);
+  assert.deepEqual(branches(), []);
+  assert.deepEqual(worktrees(), []);
+  assert.deepEqual(locks(), []);
+
+  failBeforeStart = false;
+  const jobs = await Promise.all(Array.from({ length: 10 }, (_, i) => (i % 2 ? a : b)(spawn, isolated)));
+  const first = jobs[0];
+  assert.equal(posts, 10);
+  assert.ok(first.id, JSON.stringify(first));
+  assert.ok(jobs.every((j) => j.id === first.id && j.cwd === first.cwd));
+  assert.equal(runs.length, 1);
+  assert.deepEqual(branches(), [first.worktree.branch]);
+  assert.equal(worktrees().length, 1);
+  assert.ok(existsSync(first.worktree.path));
+  assert.deepEqual(locks(), [first.id]);
+  assert.equal((await b(status)).filter((row) => !row.kind).length, 1);
+  runs[0].finish();
+  await flushing.promise;
+  // The job reports a terminal status while the Hub is still flushing the
+  // session. Neither MCP reader may unlink a lock that the Hub still owns.
+  assert.equal((await a(result, { job_id: first.id })).status, 'done');
+  await b(status);
+  assert.deepEqual(locks(), [first.id]);
+  flushed.open();
+  await a(status);
+  assert.deepEqual(locks(), []);
+  const recovered = await b('dsh_run_worker', isolated);
+  assert.equal(recovered.id, first.id);
+  assert.equal(recovered.duplicate, true);
+  assert.equal(recovered.status, 'done');
+  assert.equal(recovered.result, '');
+
+  // A lost reply on a new shared workspace must not submit another job.
+  dropReply = true;
+  const active = await a(spawn, { task: 'writer', cwd });
+  dropReply = false;
+  assert.equal(active.status, 'running', JSON.stringify(active));
+  const queued = await b(spawn, { task: 'queued', cwd });
+  assert.equal(queued.queued, true);
+  assert.equal(queued.waiting_for, active.id);
+  assert.equal(runs.length, 2);
+  assert.equal((await a(result, { job_id: queued.id })).queued, true);
+  const conflict = await b(spawn, { task: 'immediate', cwd, queue_if_busy: false });
+  assert.equal(conflict.rejected_by, 'cwd-lock');
+  assert.equal(conflict.holder.jobId, active.id);
+  await b(status);
+  assert.deepEqual(locks(), [active.id]);
+  runs[1].finish();
+  await Promise.all([a(result, { job_id: active.id, wait_seconds: 3 }), b(status)]);
+  assert.equal((await b(result, { job_id: queued.id })).queued, false);
+  assert.deepEqual(locks(), [queued.id]);
+  assert.equal(runs.length, 3);
+  runs[2].finish();
+  assert.equal((await b(result, { job_id: queued.id, wait_seconds: 3 })).status, 'done');
+  assert.deepEqual(locks(), []);
+  assert.equal(posts, 13);
+});

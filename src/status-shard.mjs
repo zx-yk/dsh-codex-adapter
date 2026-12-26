@@ -36,7 +36,7 @@ export function createShardWriter(kind) {
         // truncated document. Measured before this fix: 200/200 concurrent
         // reads of a shard being published saw torn JSON, which the reader
         // swallows in its catch — the job silently vanished from the board.
-        const body = JSON.stringify({ updatedAt: new Date().toISOString(), writer, jobs }, null, 2);
+        const body = JSON.stringify({ updatedAt: new Date().toISOString(), writer, jobs });
         const temp = `${file}.tmp-${process.pid}`;
         try {
           writeFileSync(temp, body);

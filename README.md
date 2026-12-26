@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.38</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.39</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
 </p>
 
 <p align="center">
@@ -223,6 +223,9 @@ npm run caps:sync -- --provider <id> --write   # 写入 DSH profile
 |---|---|---|
 | `mode` | `hub` | `hub` 要求 DSH；`auto` 可回落独立进程；`standalone` 永不使用 hub |
 | `default_tier` | `flash` | 未指定档位时使用 |
+| `project_mode` | `single` | 全部归入同一项目，选择 `per-cwd` 可按目录分组 |
+| `queue_if_busy` | `true` | 新版 Hub 遇到目录占用时排队，单次派单可覆盖 |
+| `notify_jobs` | `true` | 面板提醒完成、失败、超时和待答复的任务 |
 | `default_effort` | `high` | `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` |
 | `default_timeout_seconds` | `1800` | 单任务上限（由 hub 强制执行） |
 | `stall_timeout_seconds` | `600` | hub 任务超过该时长没有任何会话事件即判失败 |
@@ -249,10 +252,12 @@ DSH 的聊天模型是纯文本的，桥接让它们在不离开 harness 的前�
 
 ## 任务、历史与护栏
 
-- **实时看板**：按工作区分组，显示状态、步骤、当前工具、token 和任务摘要。点击任意行展开事件流（工具名与参数、结果、助手文本），运行中每 2 秒自动刷新。
-- **持久历史**：终态任务只写一次到 `~/.config/dsh-adapter/history.jsonl`（2000 条 / 8 MB 上限），由 `GET /history` 提供档位/状态/来源过滤、分页与聚合；首次启动会从现有 status shard 回填。
-- **版本与更新**：设置页直接查 npm，只显示“当前版本 · 已是最新”；有新版本时该位置变为“更新”按钮，点击后通过宿主 `pluginManager.updateBundle` 更新插件（重启 DSH 生效）。
-- **护栏**：worker→worker 嵌套按 origin chain 限制（默认深度 3）；同一工作区已有写入任务时，第二个派发会被拒绝并给出持有者信息，而不是静默排队。`allow_concurrent_cwd: true` 只用于只读并行，必须同时传 `role: "reviewer"`（仅 hub 模式）；并发的 developer 会被拒绝。
+- **实时看板**按工作目录显示运行进度、排队位置和等待中的作业。展开任务可查看事件。开启桌面提醒需设备已授权，提醒在面板加载期间生效。
+- **历史记录**支持按项目、目录、模型、日期、状态或关键词筛选。点击统计项可查看对应任务。会话明细保留首单、纠偏和续接关系。历史文件 `~/.config/dsh-adapter/history.jsonl` 最多保留 2,000 条或 8 MiB，达到任一上限就从最旧记录开始裁剪。
+- **派单恢复**会在回执丢失时核对请求标识。遇到待核对状态，先用 `dsh_worker_status` 查原任务。项目关联失败可从面板或历史重试，原任务不会重跑。
+- **工作流**按依赖依次执行，长任务返回运行编号后使用 `dsh_workflow_status` 跟踪。隔离步骤在自己的 Git 工作树中执行，恢复时核对已有作业。
+- **环境诊断**列出安装版本、运行中的 Hub、已报告版本的 MCP 进程、npm 最新版与宿主模型目录。更新插件后重启 DSH 和 MCP。
+- **并行派单**以实际工作目录为准。新版 Hub 默认让同目录或父子目录的后续写入排队，执行超时从开始运行时计算。传入 `queue_if_busy: false` 可立即获知占用者。只有 `role: "reviewer"` 允许显式开启 `allow_concurrent_cwd: true`。嵌套派单默认限制为 3 层。
 - **路由信任**：每个 hub HTTP 路由先问 DSH 的 `ctx.connection.requestRejection()`（Host/Origin 围栏加浏览器认证），所以浏览器里打开的页面无法驱动 loopback API。打包的 MCP 客户端只走 loopback、不带浏览器标记，本地通道照常可用。
 
 ## 架构

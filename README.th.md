@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; เวอร์ชันปลั๊กอินปัจจุบัน: <code data-adapter-version>0.2.38</code> &middot; ทดสอบกับ DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; เวอร์ชันปลั๊กอินปัจจุบัน: <code data-adapter-version>0.2.39</code> &middot; ทดสอบกับ DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">
@@ -58,7 +58,7 @@ Workers ปรากฏเป็น subagent ปกติใน Claude Code / Co
 
 ### 🏛️ เซสชัน DSH ในโฮสต์
 
-เมื่อติดตั้ง bundle ลงใน DSH profile แล้ว worker แต่ละตัวคือ DSH session ชั้นหนึ่ง: มองเห็นได้ใน Web UI จัดกลุ่มตาม working directory และติดตั้งด้วย Agent preset ที่คุณเลือกตาม tier หาก DSH ไม่ได้รันอยู่ การส่งงานจะ fallback ไปยัง DSH runtime แบบ standalone ทำให้ CI และสภาพแวดล้อมแบบ headless ยังทำงานได้
+worker แต่ละตัวใน Hub มีเซสชัน DSH ของตัวเองและใช้พรีเซ็ตตามระดับที่เลือก โดยค่าเริ่มต้น เซสชันใหม่จะอยู่ในโปรเจกต์ `Codex Tasks` การทำงานกับไฟล์และการล็อกยังคงใช้ไดเรกทอรีทำงานของแต่ละงาน
 
 </td>
 <td width="50%">
@@ -74,7 +74,7 @@ Workers ปรากฏเป็น subagent ปกติใน Claude Code / Co
 
 ### 🛡️ ราวกันตกของการ Dispatch
 
-ทุกการส่งงานถูกตรวจสอบก่อนที่อะไรจะถูก spawn การซ้อน worker→worker ถูกจำกัดไว้ที่ความลึกของ origin-chain 3 ระดับ และ cycle ถูกปฏิเสธ worker ตัวที่สองบน workspace ที่ job อื่นถือครองอยู่แล้วจะถูกปฏิเสธพร้อมข้อมูลของผู้ถือ — ไม่มีการเข้าคิวแบบเงียบๆ เด็ดขาด การปฏิเสธคือ error ที่อ่านออกได้: รอหรือปรับขอบเขตงาน อย่าหาทางเลี่ยง
+โดยค่าเริ่มต้น worker เรียก worker อื่นซ้อนกันได้ 3 ระดับ ระบบจะปฏิเสธการเรียกแบบวนซ้ำ หากไดเรกทอรีทำงานไม่ว่าง Hub จะนำงานที่ต้องเขียนไฟล์ถัดไปเข้าคิว คุณดูตำแหน่งในคิวได้ที่แผงงาน
 
 </td>
 <td width="50%">
@@ -110,7 +110,7 @@ Claude Code / Codex / Antigravity / Grok (orchestrator, keeps its own model)
   └─ ds-flash / ds-pro  ← native subagent shell (progress shows in the host's task UI)
        └─ MCP: dsh_run_worker(tier, effort, cwd, worker=)
             ├─ worker="agy"/"grok" → that external CLI runs the task (explicit opt-in)
-            ├─ hub reachable → session inside DSH (visible in the Web UI, grouped by cwd)
+            ├─ เชื่อมต่อ Hub ได้ → เซสชัน DSH ในโปรเจกต์ร่วมตามค่าเริ่มต้น
             └─ otherwise     → dsh-jsonrpc-agent runtime (worker.cordis.yml)
                  └─ DeepSeek V4 Flash / Pro (DSH SDK, event stream → progress and token stats)
 ```
@@ -375,10 +375,10 @@ node src/install/cli.mjs grok
 
 ## ราวกันตกของการ Dispatch
 
-ทุกการส่งงานถูกตรวจสอบก่อนที่อะไรจะถูก spawn — การปฏิเสธคือ error ที่อ่านออกได้ ไม่ใช่การเข้าคิวแบบเงียบๆ:
+Hub รุ่นเก่า, worker แบบสแตนด์อโลน และ CLI ภายนอกจะปฏิเสธงานเขียนทันทีหากไดเรกทอรีทำงานไม่ว่าง
 
 - **Origin chain**: การส่งงานแต่ละครั้งเพิ่มหนึ่ง hop เข้าไปใน origin chain ของ worker→worker การซ้อนลึกเกินขีดจำกัด (`origin_depth_limit` ค่าเริ่มต้น 3) จะถูกปฏิเสธ และ cycle ก็เช่นกัน (backend + cwd เดียวกันปรากฏสองครั้ง) — ราวกันตกที่หยุดการขยายตัวเองแบบวนซ้ำของ worker
-- **cwd advisory lock**: หนึ่ง worker ที่กำลังรันต่อหนึ่ง workspace การส่งงานครั้งที่สองเข้า workspace ที่ถูกถือครองจะถูกปฏิเสธพร้อม job id, backend และเวลาเริ่มต้นของผู้ถือ — รอให้จบ ยกเลิกด้วย `dsh_worker_cancel` หรือส่ง `allow_concurrent_cwd: true` (เฉพาะงานแบบอ่านอย่างเดียว) (ตอนนี้ต้องใช้ role: "reviewer" โหมด hub เท่านั้น)
+- **คิวงานเขียน** โดยค่าเริ่มต้น Hub จะให้งานเขียนเข้าคิวจนกว่าไดเรกทอรีจะว่าง หากต้องการปฏิเสธงานทันทีเมื่อไดเรกทอรีไม่ว่าง ให้ใช้ `queue_if_busy: false` ส่วน `allow_concurrent_cwd: true` ใช้ได้เฉพาะงานอ่านอย่างเดียวในโหมด Hub ที่กำหนด `role: "reviewer"`
 
 ## เพลย์บุ๊กการ Dispatch
 
@@ -450,7 +450,7 @@ node src/install/cli.mjs grok
 แพ็กเกจนี้ยังเป็น DSH bundle ที่สมบูรณ์ด้วย (`dsh.bundle` + `cordis.patch.yml`) หลังจากติดตั้งลงใน DSH Web profile ด้วย `dsh plugin add dsh-adapter`:
 
 - **Worker sessions กลายเป็นพลเมืองชั้นหนึ่ง**: รันเป็น session ชั้นหนึ่งในโฮสต์ DSH (`agents.create` + model/effort waterfall ต่อ session + preset เริ่มต้น) ปรากฏในรายการ session ของ Web UI เปิดดูการทำงานทั้งหมดได้ทุกเมื่อ
-- **จัดระเบียบตาม working directory**: จัดการ worker sessions ตาม cwd ใน Web UI
+- **การจัดกลุ่มเซสชัน** ใช้ `project_mode: "per-cwd"` เพื่อจัดกลุ่มเซสชันใหม่ตามไดเรกทอรีทำงาน เซสชันที่มีอยู่จะยังคงอยู่ในโปรเจกต์เดิม [คู่มือเซสชันของ worker](./docs/WORKER_SESSIONS.md)
 - **Loopback API**:
   - `POST/GET /_dsh/dsh-adapter/jobs`: สร้างงาน แสดงรายการ long-poll ผลลัพธ์ ยกเลิก
   - `GET /_dsh/dsh-adapter/ping`: ตรวจสุขภาพ (MCP shim ใช้ endpoint นี้ตรวจจับว่า hub ทำงานอยู่หรือไม่)

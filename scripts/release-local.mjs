@@ -1,94 +1,101 @@
 #!/usr/bin/env node
-// Local release: build, verify, optionally publish and tag — no GitHub Actions.
-//
-// Why: a fork pays for every workflow run it starts, and the upstream tag
-// pipeline cannot publish from a fork anyway (OIDC trust is bound to
-// ZSeven-W/dsh-crew). Doing the same gates on the machine costs nothing and
-// takes about two minutes.
-//
-//   node scripts/release-local.mjs              # build + smoke only
-//   node scripts/release-local.mjs --publish    # …then npm publish
-//   node scripts/release-local.mjs --tag        # …then git tag/push v<version>
-//   node scripts/release-local.mjs --force      # skip the clean-tree check
-//
-// The script never bumps the version: run `npm version <patch|minor|...>`
-// first so the tag, package.json and published artifact agree.
-
+// node scripts/release-local.mjs                         build, test and retain dist/*.tgz
+// node scripts/release-local.mjs --draft [--tarball X]  verify and stage on GitHub
+// --publish publishes the tested file to npm; with --draft it also opens the
+// verified draft to the public. --tag creates/pushes the matching Git tag.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { runPackage, withPublishConfig } from './package-cli.mjs';
+import { integrity, verifyDownload } from './release-artifact.mjs';
+import { githubRelease, npmTarball, publishNpm } from './release-publish.mjs';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const flags = new Set(process.argv.slice(2));
-const doPublish = flags.has('--publish');
-const doTag = flags.has('--tag');
-const force = flags.has('--force');
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const flag = { type: 'boolean' };
+const { values: opts } = parseArgs({ options: {
+  publish: flag, tag: flag, draft: flag, force: flag, tarball: { type: 'string' },
+} });
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const tag = 'v' + pkg.version;
+const filename = `${pkg.name.replace(/^@/, '').replace('/', '-')}-${pkg.version}.tgz`;
+const dist = join(root, 'dist');
+const path = join(dist, filename);
+const run = { cwd: root, stdio: 'inherit' };
+const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+const ghToken = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+const npmToken = process.env.NODE_AUTH_TOKEN;
+delete process.env.GH_TOKEN;
+delete process.env.GITHUB_TOKEN;
+// Keep setup-node's npmrc placeholder resolvable without passing a token to tests.
+if (npmToken !== undefined) process.env.NODE_AUTH_TOKEN = '';
 
-const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-const version = pkg.version;
-
-function run(cmd, argv, extra = {}) {
-  console.log(`\n$ ${cmd} ${argv.join(' ')}`);
-  execFileSync(cmd, argv, { cwd: ROOT, stdio: 'inherit', ...extra });
+function checkClean() {
+  if (opts.force) return;
+  const dirty = git('status', '--porcelain');
+  if (dirty) throw new Error(`Commit changes before release or use --force:\n${dirty}`);
 }
 
-function capture(cmd, argv) {
-  try {
-    return execFileSync(cmd, argv, { cwd: ROOT, encoding: 'utf8' }).trim();
-  } catch {
-    return '';
-  }
+checkClean();
+const head = git('rev-parse', 'HEAD');
+const tagged = git('tag', '--list', tag);
+if (process.env.GITHUB_REF_TYPE === 'tag' && process.env.GITHUB_REF_NAME !== tag) {
+  throw new Error(`${process.env.GITHUB_REF_NAME} does not match ${tag}`);
+}
+if ((opts.tag || opts.draft) && tagged && git('rev-parse', `refs/tags/${tag}^{commit}`) !== head) {
+  throw new Error(`${tag} does not point at HEAD`);
+}
+const github = opts.draft ? await githubRelease({
+  repo: process.env.GITHUB_REPOSITORY || 'zx-yk/dsh-codex-adapter', token: ghToken, tag, filename,
+}) : null;
+const published = opts.publish ? await npmTarball(pkg) : null;
+const candidate = opts.tarball ? readFileSync(resolve(opts.tarball)) : github?.existing ?? published;
+
+let pm = process.env.ADAPTER_PM;
+if (!pm) {
+  try { runPackage('pnpm', ['--version'], { cwd: root, stdio: 'ignore' }); pm = 'pnpm'; }
+  catch { pm = 'npm'; }
+}
+if (!existsSync(join(root, 'node_modules'))) {
+  runPackage(pm, pm === 'pnpm' ? ['install', '--frozen-lockfile'] : ['install', '--no-package-lock'], run);
+}
+for (const script of ['build', 'smoke:cwd', 'smoke:mcp', 'test']) {
+  runPackage(pm, ['run', script], run);
+  if (script === 'build') checkClean();
 }
 
-// pnpm keeps the lockfile authoritative, but a machine without pnpm can use
-// npm for the same scripts; force one with ADAPTER_PM=pnpm|npm.
-const pm = process.env.ADAPTER_PM || (capture('pnpm', ['--version']) ? 'pnpm' : 'npm');
-console.log(`package manager: ${pm} | ${pkg.name}@${version}`);
-
-if (!force) {
-  const dirty = capture('git', ['status', '--porcelain']);
-  if (dirty) {
-    console.error('\nWorking tree is not clean. Commit first, or pass --force:\n' + dirty);
-    process.exit(1);
-  }
+mkdirSync(dist, { recursive: true });
+if (candidate) {
+  if (!opts.tarball || resolve(opts.tarball) !== path) writeFileSync(path, candidate);
+} else {
+  // The normal prepack gates already ran above; don't rebuild between checks.
+  runPackage('npm', ['pack', '--ignore-scripts', '--pack-destination', dist, '--silent'], run);
 }
+const bytes = readFileSync(path);
+const expected = integrity(bytes);
+execFileSync(process.execPath, ['scripts/smoke-pack.mjs', '--tarball', path], run);
+verifyDownload(path, readFileSync(path), expected);
+checkClean();
 
-if (!existsSync(join(ROOT, 'node_modules'))) {
-  run(pm, ['install']);
+if (published) verifyDownload('Existing npm release', published, expected);
+if (github) {
+  const file = join(root, 'docs', 'releases', tag + '.md');
+  const notes = existsSync(file) ? readFileSync(file, 'utf8') : tag;
+  await github.stage({ commit: head, notes, bytes, expected });
 }
-
-run(pm, ['run', 'build']);
-if (!force) {
-  const builtDirty = capture('git', ['status', '--porcelain', '--', 'lib/']);
-  if (builtDirty) {
-    console.error('\nBuild changed committed artifacts. Commit lib/ before releasing:\n' + builtDirty);
-    process.exit(1);
-  }
+if (opts.tag) {
+  if (!tagged) git('tag', '-a', tag, '-m', tag);
+  git('push', 'origin', tag);
 }
-run(pm, ['run', 'smoke:mcp']);
-run(pm, ['run', 'smoke:pack']);
-
-if (doPublish) {
-  if (!pkg.name.startsWith('@')) {
-    console.warn('\nNote: unscoped package names are first-come on npm.');
-  }
-  console.log(`\nPublishing ${pkg.name}@${version} (requires npm login).`);
-  run('npm', ['publish', '--access', 'public', '--tag', 'latest']);
+if (opts.publish) {
+  await publishNpm(pkg, expected, () => {
+    const env = { ...process.env };
+    if (npmToken) env.NODE_AUTH_TOKEN = npmToken;
+    withPublishConfig(env, publishEnv => runPackage('npm', [
+      'publish', path, '--access', 'public', '--tag', 'latest', '--ignore-scripts', '--registry', 'https://registry.npmjs.org',
+    ], { ...run, env: publishEnv }));
+  }, published);
+  if (github) await github.finish(expected);
 }
-
-if (doTag) {
-  const tag = `v${version}`;
-  const existing = capture('git', ['tag', '--list', tag]);
-  if (existing) {
-    console.log(`\nTag ${tag} already exists locally — skipping creation.`);
-  } else {
-    run('git', ['tag', '-a', tag, '-m', tag]);
-  }
-  run('git', ['push', 'origin', tag]);
-  console.log(`\nPushed ${tag}. No workflow listens to tags, so this costs no Actions minutes.`);
-}
-
-console.log(`\nOK — ${pkg.name}@${version} built and verified.`);
-if (!doPublish) console.log('Package not published (pass --publish to publish).');
-if (!doTag) console.log('Tag not pushed (pass --tag to tag and push).');
+console.log(`Verified ${pkg.name}@${pkg.version}: ${path}`);

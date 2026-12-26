@@ -2,32 +2,35 @@
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { startJob, waitJob, cancelJob, listJobs, getJob, jobView } from './jobs.mjs';
-import { hubAvailable, hub } from './hub-client.mjs';
+import { hubAvailable, hubManagesCwdLocks, hub } from './hub-client.mjs';
 import { startCliJob } from './cli-workers.mjs';
 import { listProfiles, resolveProfile } from './worker-profiles.mjs';
 import { readInheritedOrigin, extendOrigin, DEFAULT_ORIGIN_DEPTH_LIMIT } from './origin-guard.mjs';
-import { acquireCwdLock, releaseCwdLockByJobId, updateCwdLockHolder, getCwdLocks, settledHubLockIds, hubViewTerminal, CwdLockError } from './cwd-lock.mjs';
+import { acquireCwdLock, releaseCwdLockByJobId, updateCwdLockHolder, getCwdLocks, settledHubLockIds, hubViewTerminal, CwdLockError, normalizeCwd } from './cwd-lock.mjs';
 import { hubSpawnSpec } from './dispatch-spec.mjs';
 import { createWorktree, removeWorktree, listWorktrees, repoRootOf } from './worktree.mjs';
 import { resolveWorkerCwd } from './paths.mjs';
 import { detectOrchestrator } from './process-info.mjs';
 import { prepareSandboxTemp } from './sandbox-temp.mjs';
-import { readHistory, historyStats, readHistoryRecord } from './history.mjs';
+import { readHistory, readHistoryRecord } from './history.mjs';
+import { MCP_VERSION } from './runtime-version.mjs';
 import { roleProblem, cliOptionProblem } from './dispatch-policy.mjs';
-import { dispatchFailure, classifyHubError, createIdempotencyCache } from './resilience.mjs';
+import { dispatchFailure, createIdempotencyCache } from './resilience.mjs';
 
 // A custom TEMP without inheritable FullControl breaks every sandboxed command;
 // switch to the plugin's own directory before any dispatch.
 const sandboxTemp = prepareSandboxTemp();
 
-const server = new McpServer({ name: 'dsh-adapter', version: '0.2.38' });
+const server = new McpServer({ name: 'dsh-adapter', version: MCP_VERSION });
 
 const tierSchema = z.enum(['flash', 'pro']).optional().describe('Worker model tier. flash = mechanical, well-scoped work (single-file edits, lookups, formatting); pro = multi-file changes, debugging, design judgment. Omit to use the session default. Ignored when worker= is set.');
 const effortSchema = z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional().describe('Reasoning effort for the worker (off, minimal, low, medium, high, xhigh, max). Omit to use the session default. With worker= it only applies when passed explicitly and the profile supports it (agy maps to low/medium/high).');
 const workerSchema = z.string().optional().describe('Named CLI worker profile (e.g. "agy" or "grok"). Explicit opt-in only: set it when the user explicitly asks for that external coding CLI, never as a default. When set, dispatch bypasses tier/mode and runs the task through that CLI; the profile pins backend×model×effort. See dsh_worker_config output, worker_profiles field, for the available profiles.');
-const allowConcurrentCwdSchema = z.boolean().optional().describe('Allow this dispatch even though another running worker already holds the same cwd (workspace) lock. Default false: concurrent writers corrupt a shared repo, so the second dispatch is refused with the holder info instead of queueing. Read-only fan-out is enforced: this requires role="reviewer" (hub mode only) and is refused otherwise.');
+const allowConcurrentCwdSchema = z.boolean().optional().describe('Allow read-only review in an occupied workspace. Requires role="reviewer" in hub mode.');
+const queueIfBusySchema = z.boolean().optional().describe('Queue a new hub job when another worker holds the workspace. Omit to use the hub setting (default true). Set false to reject immediately. Older hubs, standalone and CLI workers reject conflicts.');
 // Optional hard caps for one worker job. Zero/omitted = no cap (unchanged
 // default). Enforced on every session event by the hub and by the 30s
 // watchdog sweep, so a looping worker stops without waiting for the timeout.
@@ -189,13 +192,6 @@ function originRefusal(res) {
 }
 
 /**
- * Acquire the cwd advisory lock for a hub dispatch (job id is unknown until
- * the hub answers, so it is backfilled by updateCwdLockHolder). A conflict
- * against a hub-held lock is re-checked once against the hub: a hub job can
- * settle without this side ever hearing about it, and a stale lock must not
- * permanently block the cwd.
- */
-/**
  * A retry carrying an idempotency_key must get the ORIGINAL job back even when
  * that job still holds the cwd lock: otherwise the duplicate dispatch is
  * refused by the lock its own first attempt took, which reads as a failure.
@@ -203,24 +199,34 @@ function originRefusal(res) {
  * answers early, before the lock is attempted.
  */
 const localIdempotency = createIdempotencyCache();
+const pendingDispatches = new Set();
 
-async function findIdempotentJob(key) {
+async function findIdempotentJob(key, withResult = false) {
   if (typeof key !== 'string' || key.trim() === '') return undefined;
+  const duplicate = (job) => ({ ...job, duplicate: true, note: 'idempotency_key matched an existing job. No new worker was started.' });
   // Standalone/CLI dispatches have no hub registry; the local cache answers
   // first so a retry with the same key resolves to the original job even
   // when the hub is unreachable.
   const cached = localIdempotency.get(key);
   if (cached !== undefined) {
     const local = getJob(cached);
-    if (local) return jobView(local, { withResult: true });
+    if (local) return duplicate(jobView(local, { withResult: true }));
     localIdempotency.delete(key);
   }
-  try {
-    const jobs = await hub.list();
-    return Array.isArray(jobs) ? jobs.find((j) => j?.idempotency_key === key) : undefined;
-  } catch { return undefined; }
+  const jobs = await hub.list({ summary: true }).catch(() => null);
+  if (Array.isArray(jobs)) {
+    reconcilePending(jobs);
+    const prior = jobs.find((j) => j?.id && j.idempotency_key === key);
+    if (prior && withResult && prior.status !== 'running') {
+      return duplicate(await hub.get(prior.id).catch(() => prior));
+    }
+    if (prior) return duplicate(prior);
+  }
+  // Even an empty snapshot can precede completion of a dropped POST.
+  return [...pendingDispatches].find((p) => p.key === key)?.view;
 }
 
+// Older hubs leave the workspace reservation to this MCP process.
 async function acquireDispatchLock({ cwd, backend, mode, allowConcurrent, continueFrom }) {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -255,12 +261,103 @@ async function acquireDispatchLock({ cwd, backend, mode, allowConcurrent, contin
         }
         settled = hubViewTerminal(view);
       } catch (e) {
-        if (String(e?.message ?? e).includes('no such job')) settled = true;
+        if (e.status === 404 && /no such job/i.test(e.message)) settled = true;
       }
       if (!settled) throw err;
       releaseCwdLockByJobId(err.holder.jobId);
     }
   }
+}
+
+// Both the direct reply and a later /jobs lookup perform this handoff.
+// A coalesced request may own a different worktree from the original job.
+function claimDispatch(request, job) {
+  const { lock, cwd, worktree, dropWorktree, origin } = request;
+  pendingDispatches.delete(request);
+  const actualCwd = job.cwd ?? job.worktree?.path;
+  if (actualCwd && actualCwd !== cwd && job.worktree?.path !== cwd && normalizeCwd(actualCwd) !== normalizeCwd(cwd)) {
+    lock?.release();
+    dropWorktree?.();
+    job.duplicate = true;
+    return job;
+  }
+  if (lock?.holder) {
+    updateCwdLockHolder({ cwd, jobId: job.id });
+    if (job.status && hubViewTerminal(job)) lock.release();
+  }
+  if (worktree) job.worktree ??= worktree;
+  rememberHubOrigin(job.id, origin);
+  return attachOrigin(job, job.id);
+}
+
+function matchDispatch(request, jobs) {
+  return jobs.find((j) => j?.id && j.idempotency_key === request.key
+    && (!request.previousId || j.continued_from === request.previousId));
+}
+
+function reconcilePending(jobs) {
+  for (const request of pendingDispatches) {
+    const job = matchDispatch(request, jobs);
+    if (job) claimDispatch(request, job);
+  }
+}
+
+// Never repeat a POST after a lost reply. A missing row may simply mean
+// the first request is still starting, so keep its reservation and files.
+async function dispatchToHub({ key = randomUUID(), cwd, worktree, dropWorktree, origin, allowConcurrent, previous }, post) {
+  const managed = hubManagesCwdLocks();
+  let lock, sent;
+  try {
+    if (!managed) {
+      lock = await acquireDispatchLock({
+        cwd, backend: 'hub', mode: 'hub', allowConcurrent,
+        continueFrom: previous?.workspaceHeld ? previous.id : undefined,
+      });
+    }
+    sent = post({ idempotency_key: key, ...(managed ? { manage_lock: true } : {}) });
+  } catch (err) {
+    // Local validation or lock acquisition failed before the POST.
+    lock?.release();
+    dropWorktree?.();
+    if (err instanceof CwdLockError) return { failure: { error: err.message, rejected_by: 'cwd-lock', holder: err.holder } };
+    return { failure: { error: err.message } };
+  }
+  const request = { key, cwd, worktree, dropWorktree, origin, previousId: previous?.id, lock };
+  let job;
+  try {
+    job = await sent;
+    if (!job?.id) throw new Error('hub returned no job id');
+  } catch (err) {
+    const failure = dispatchFailure(err, { idempotencyKey: key });
+    if (failure.rejected) {
+      lock?.release();
+      dropWorktree?.();
+      return { failure: { ...failure, rejected_by: err.rejected_by, holder: err.holder } };
+    }
+    const jobs = await hub.list({ summary: true }).catch(() => null);
+    if (Array.isArray(jobs)) job = matchDispatch(request, jobs);
+    if (!job?.id) {
+      request.view = {
+        ...failure, kind: 'pending-dispatch', status: 'unknown', cwd, worktree, continued_from: previous?.id,
+        error: `Dispatch outcome unknown: ${failure.error}`,
+        hint: 'Do not resubmit. Check dsh_worker_status. Only after confirming no job started, pass its idempotency_key as release_pending to dsh_worker_status. Any worktree is kept.',
+      };
+      pendingDispatches.add(request);
+      return { failure: request.view };
+    }
+  }
+  return { job: claimDispatch(request, job) };
+}
+
+function spawnOnHub({ task, tier, effort, timeout, budget, role, lease, queueIfBusy, ...request }) {
+  return dispatchToHub(request, (options) => hub.spawn({
+    ...hubSpawnSpec({
+      task, tier, effort, cwd: request.cwd, source: ORCHESTRATOR, preset: presetForTier(tier),
+      timeoutSeconds: timeout, binding: bindingForTier(tier), origin: request.origin,
+      allowConcurrentCwd: request.allowConcurrent, leaseSeconds: lease, budget, role, worktree: request.worktree,
+    }),
+    ...options, queue_if_busy: queueIfBusy,
+  }));
 }
 
 /**
@@ -317,7 +414,7 @@ async function resolveMode() {
 
 server.registerTool('dsh_run_worker', {
   title: 'Run DSH worker (blocking)',
-  description: 'Run one DSH (DeepSeek Harness) coding agent task and block until it finishes. Tier guidance: flash for mechanical, well-scoped work (single-file edits, lookups, formatting); pro for multi-file changes, debugging, and design judgment. The task string must be self-contained: the worker has zero conversation context, so include absolute paths, exact acceptance criteria, and constraints. Set worker="agy" or "grok" only when the user explicitly asks for that CLI, never as a default. Guardrails refuse (never queue) worker→worker recursion beyond the origin-chain depth cap and a second writer on the same cwd. allow_concurrent_cwd: true is read-only fan-out and requires role="reviewer" (hub mode).',
+  description: 'Run one DSH (DeepSeek Harness) coding agent task and block until it finishes. Tier guidance: flash for mechanical, well-scoped work (single-file edits, lookups, formatting); pro for multi-file changes, debugging, and design judgment. The task string must be self-contained: the worker has zero conversation context, so include absolute paths, exact acceptance criteria, and constraints. Set worker="agy" or "grok" only when the user explicitly asks for that CLI, never as a default. Origin-chain recursion is refused. Busy workspaces can queue on supported hubs. allow_concurrent_cwd: true is read-only fan-out and requires role="reviewer" (hub mode).',
   inputSchema: {
     task: z.string().describe('Full task description for the worker, self-contained'),
     tier: tierSchema,
@@ -326,20 +423,21 @@ server.registerTool('dsh_run_worker', {
     cwd: z.string().optional().describe('Workspace directory for the worker. Relative paths resolve against the caller\'s current workspace; "." or "current" mean the current workspace. Omit for the current workspace.'),
     timeout_seconds: z.number().int().positive().max(7200).optional(),
     allow_concurrent_cwd: allowConcurrentCwdSchema,
+    queue_if_busy: queueIfBusySchema,
     budget: budgetSchema,
     idempotency_key: idempotencyKeySchema,
     role: roleSchema,
     isolation: isolationSchema,
   },
-}, async ({ task, tier, effort, worker, cwd, timeout_seconds, allow_concurrent_cwd, budget, idempotency_key, role, isolation }, extra) => {
+}, async ({ task, tier, effort, worker, cwd, timeout_seconds, allow_concurrent_cwd, queue_if_busy, budget, idempotency_key, role, isolation }, extra) => {
   if (!sessionConfig.enabled) return dispatchDisabled();
   const workDir = resolveWorkerCwd(cwd);
   const e = effort ?? sessionConfig.default_effort;
   const timeout = timeout_seconds ?? sessionConfig.default_timeout_seconds;
   const depthLimit = depthLimitNow();
   if (idempotency_key !== undefined) {
-    const prior = await findIdempotentJob(idempotency_key);
-    if (prior) return text({ ...prior, duplicate: true, note: 'idempotency_key matched an existing job; no new worker was started' });
+    const prior = await findIdempotentJob(idempotency_key, true);
+    if (prior) return text(prior);
   }
 
   // CLI profile dispatch: worker= names a profile and bypasses the
@@ -384,7 +482,7 @@ server.registerTool('dsh_run_worker', {
     isolated = null;
   };
 
-  const runOnce = async (t) => {
+  const runOnce = async (t, key) => {
     const mode = await resolveMode();
     const gated = roleGate({ role, allow_concurrent_cwd, backend: mode });
     if (gated) return { refusal: gated };
@@ -394,39 +492,12 @@ server.registerTool('dsh_run_worker', {
     if (mode === 'hub') {
       const origin = extendOrigin({ inherited: INHERITED_ORIGIN, backend: 'hub', cwd: dispatchCwd, source: ORCHESTRATOR, depthLimit });
       if (!origin.ok) { dropWorktree(); return { refusal: originRefusal(origin) }; }
-      let lock;
-      try {
-        lock = await acquireDispatchLock({ cwd: dispatchCwd, backend: 'hub', mode: 'hub', allowConcurrent: !!allow_concurrent_cwd });
-      } catch (err) {
-        if (err instanceof CwdLockError) { dropWorktree(); return { refusal: text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder }) }; }
-        dropWorktree();
-        throw err;
-      }
-      let spawned;
-      try {
-        spawned = await hub.spawn(hubSpawnSpec({
-          task, tier: t, effort: e, cwd: dispatchCwd, source: ORCHESTRATOR,
-          preset: presetForTier(t), timeoutSeconds: timeout,
-          binding: bindingForTier(t), origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd,
-          budget, idempotencyKey: idempotency_key, role, worktree: isolated?.worktree,
-        }));
-        // A duplicate answered from the idempotency key is not using the
-        // worktree this call just created; keep the cleanup path armed.
-        const usedOurWorktree = isolated?.worktree === undefined
-          || spawned.cwd === isolated.worktree.path
-          || spawned.worktree?.path === isolated.worktree.path;
-        anyRunStarted = usedOurWorktree;
-        if (!usedOurWorktree) dropWorktree();
-        if (lock.holder) updateCwdLockHolder({ cwd: dispatchCwd, jobId: spawned.id });
-        rememberHubOrigin(spawned.id, origin.origin);
-      } catch (err) {
-        lock.release();
-        dropWorktree();
-        // Network resilience contract: tell the caller whether a retry is
-        // safe (hub unreachable before any job started) or ambiguous (the
-        // request may have been accepted; retry with idempotency_key).
-        return { refusal: text(dispatchFailure(err, { idempotencyKey: idempotency_key })) };
-      }
+      const { job: spawned, failure } = await spawnOnHub({
+        ...isolated, key, origin: origin.origin, dropWorktree, allowConcurrent: !!allow_concurrent_cwd,
+        task, tier: t, effort: e, timeout, budget, role, queueIfBusy: queue_if_busy,
+      });
+      if (failure) return { refusal: text(failure), pending: failure.kind === 'pending-dispatch' ? failure : undefined };
+      anyRunStarted = true;
       // The hub client slices this wait internally; a single request that
       // waits minutes would be cut by undici's 300 s header timeout and
       // reported as a bare "fetch failed" while the job kept running.
@@ -441,10 +512,11 @@ server.registerTool('dsh_run_worker', {
         if (err?.code === 'ABORTED_WAIT') return { view: { ...spawned, detached: true, note: 'the caller cancelled the wait; the worker is still running — poll dsh_worker_result or stop it with dsh_worker_cancel' } };
         // The worker did start; losing its id to a transient poll failure
         // would orphan a running job. Return the spawn claim plus the error.
-        const failure = dispatchFailure(err, { jobId: spawned.id, idempotencyKey: idempotency_key });
+        const failure = dispatchFailure(err, { jobId: spawned.id, idempotencyKey: spawned.idempotency_key ?? key });
         return { view: { ...spawned, ...failure, note: `spawned (job ${spawned.id}), but the status poll failed: ${failure.error}; poll with dsh_worker_result`, poll_error: failure.error } };
       }
       attachOrigin(got, spawned.id);
+      if (spawned.duplicate) got.duplicate = true;
       if (hubViewTerminal(got)) releaseCwdLockByJobId(spawned.id);
       return { view: got };
     }
@@ -467,17 +539,20 @@ server.registerTool('dsh_run_worker', {
   };
 
   const firstTier = applyTierPolicy(tier);
-  let res = await runOnce(firstTier);
+  let res = await runOnce(firstTier, idempotency_key);
   if (res.refusal) return res.refusal;
   let job = res.view;
-  if (job.status === 'running') return text({ ...job, note: `still running after ${timeout}s; poll with dsh_worker_result` });
+  if (job.status === 'running') return text({ ...job, note: job.note ?? `still running after ${timeout}s; poll with dsh_worker_result` });
 
   // Escalate on evidence, not prediction: a failed flash run retries once on
   // pro — unless the policy pins the tier to flash.
-  if (job.status === 'failed' && sessionConfig.escalate_on_failure
+  if (job.status === 'failed' && !job.duplicate && sessionConfig.escalate_on_failure
       && firstTier === 'flash' && sessionConfig.tier_policy !== 'flash-only') {
     const firstError = job.error ?? job.stopReason ?? 'unknown failure';
-    res = await runOnce('pro');
+    // A deliberate second attempt needs its own key. Racing callers for the
+    // same flash job must still converge on a single pro attempt.
+    res = await runOnce('pro', `escalate-${job.id}`);
+    if (res.pending) return text({ ...res.pending, flash_failure: String(firstError).slice(0, 200) });
     if (res.refusal) {
       const refusal = res.refusal?.content?.[0]?.text ?? String(res.refusal);
       return text({
@@ -563,6 +638,9 @@ server.registerTool('dsh_worker_config', {
     .map((key) => ({ key, session: sessionConfig[key], file: fileConfig[key] }));
   return text({
     ...sessionView,
+    mcp_version: MCP_VERSION,
+    queue_if_busy: fileConfig.queue_if_busy,
+    notify_jobs: fileConfig.notify_jobs,
     hub_reachable: reachable,
     ...(configDrift.length === 0 ? {} : {
       config_drift: configDrift,
@@ -587,7 +665,7 @@ server.registerTool('dsh_worker_config', {
 
 server.registerTool('dsh_spawn_worker', {
   title: 'Spawn DSH worker (async)',
-  description: 'Start a DSH (DeepSeek Harness) coding agent in the background and return immediately with a job id — use it to fan out several workers in parallel. The spawn response carries claims, not results: always fetch each job\'s final result later with dsh_worker_result. Same tier guidance as dsh_run_worker: flash for mechanical, well-scoped work, pro for multi-file changes and debugging. The task string must be self-contained (absolute paths, acceptance criteria, constraints) — the worker sees nothing of your conversation. worker="agy" or "grok" only when the user explicitly asks for that CLI, never a default. Guardrails refuse (never queue) origin-chain recursion and a second writer on the same cwd. allow_concurrent_cwd: true is read-only fan-out and requires role="reviewer" (hub mode).',
+  description: 'Start a DSH (DeepSeek Harness) coding agent in the background and return immediately with a job id — use it to fan out several workers in parallel. The spawn response carries claims, not results: always fetch each job\'s final result later with dsh_worker_result. Same tier guidance as dsh_run_worker: flash for mechanical, well-scoped work, pro for multi-file changes and debugging. The task string must be self-contained (absolute paths, acceptance criteria, constraints) — the worker sees nothing of your conversation. worker="agy" or "grok" only when the user explicitly asks for that CLI, never a default. Origin-chain recursion is refused. Busy workspaces can queue on supported hubs. allow_concurrent_cwd: true is read-only fan-out and requires role="reviewer" (hub mode).',
   inputSchema: {
     task: z.string().describe('Full task description for the worker, self-contained — the worker has no conversation context, so include absolute paths, acceptance criteria and constraints'),
     tier: tierSchema,
@@ -595,19 +673,20 @@ server.registerTool('dsh_spawn_worker', {
     worker: workerSchema,
     cwd: z.string().optional().describe('Workspace directory for the worker. Relative paths resolve against the caller\'s current workspace; "." or "current" mean the current workspace. Omit for the current workspace.'),
     allow_concurrent_cwd: allowConcurrentCwdSchema,
+    queue_if_busy: queueIfBusySchema,
     lease_seconds: z.number().int().min(60).max(3600).optional().describe('Opt-in dispatcher lease; expires if the caller stops polling'),
     budget: budgetSchema,
     idempotency_key: idempotencyKeySchema,
     role: roleSchema,
     isolation: isolationSchema,
   },
-}, async ({ task, tier, effort, worker, cwd, allow_concurrent_cwd, lease_seconds, budget, idempotency_key, role, isolation }) => {
+}, async ({ task, tier, effort, worker, cwd, allow_concurrent_cwd, queue_if_busy, lease_seconds, budget, idempotency_key, role, isolation }) => {
   if (!sessionConfig.enabled) return dispatchDisabled();
   const workDir = resolveWorkerCwd(cwd);
   const depthLimit = depthLimitNow();
   if (idempotency_key !== undefined) {
     const prior = await findIdempotentJob(idempotency_key);
-    if (prior) return text({ ...prior, duplicate: true, note: 'idempotency_key matched an existing job; no new worker was started' });
+    if (prior) return text(prior);
   }
   // This tool starts the job and returns immediately, so the cap is the
   // session default (there is no per-call timeout_seconds in its schema).
@@ -644,38 +723,11 @@ server.registerTool('dsh_spawn_worker', {
   if (mode === 'hub') {
     const origin = extendOrigin({ inherited: INHERITED_ORIGIN, backend: 'hub', cwd: dispatchCwd, source: ORCHESTRATOR, depthLimit });
     if (!origin.ok) { dropWorktree(); return originRefusal(origin); }
-    let lock;
-    try {
-      lock = await acquireDispatchLock({ cwd: dispatchCwd, backend: 'hub', mode: 'hub', allowConcurrent: !!allow_concurrent_cwd });
-    } catch (err) {
-      if (err instanceof CwdLockError) { dropWorktree(); return text({ error: err.message, rejected_by: 'cwd-lock', holder: err.holder }); }
-      dropWorktree();
-      throw err;
-    }
-    let spawned;
-    let usedOurWorktree = true;
-    try {
-      spawned = await hub.spawn(hubSpawnSpec({
-        task, tier: t, effort: e, cwd: dispatchCwd, source: ORCHESTRATOR,
-        preset: presetForTier(t), timeoutSeconds: timeout,
-        binding: bindingForTier(t), origin: origin.origin, allowConcurrentCwd: !!allow_concurrent_cwd, leaseSeconds: lease_seconds,
-        budget, idempotencyKey: idempotency_key, role, worktree: isolated.worktree,
-      }));
-      // A duplicate answered from the idempotency key is not using the
-      // worktree this call just created; remove it instead of leaking a branch.
-      usedOurWorktree = isolated.worktree === undefined
-        || spawned.cwd === isolated.worktree.path
-        || spawned.worktree?.path === isolated.worktree.path;
-      if (!usedOurWorktree) dropWorktree();
-      if (lock.holder) updateCwdLockHolder({ cwd: dispatchCwd, jobId: spawned.id });
-      rememberHubOrigin(spawned.id, origin.origin);
-    } catch (err) {
-      lock.release();
-      dropWorktree();
-      return text(dispatchFailure(err, { idempotencyKey: idempotency_key }));
-    }
-    attachOrigin(spawned, spawned.id);
-    return text({ ...spawned, ...(usedOurWorktree && isolated.worktree !== undefined ? { worktree: isolated.worktree } : {}) });
+    const { job, failure } = await spawnOnHub({
+      ...isolated, key: idempotency_key, origin: origin.origin, dropWorktree, allowConcurrent: !!allow_concurrent_cwd,
+      task, tier: t, effort: e, timeout, budget, role, lease: lease_seconds, queueIfBusy: queue_if_busy,
+    });
+    return text(failure ?? job);
   }
   const origin = extendOrigin({ inherited: INHERITED_ORIGIN, backend: 'standalone', cwd: dispatchCwd, source: ORCHESTRATOR, depthLimit });
   if (!origin.ok) { dropWorktree(); return originRefusal(origin); }
@@ -690,21 +742,14 @@ server.registerTool('dsh_spawn_worker', {
   }
 });
 
-// A dropped POST response followed by a failed list leaves ownership unknown.
-// Keep the reservation until a subsequent status request can reconcile it.
-const pendingContinuations = new Map();
-function reconcileContinuation(lock, previousId, jobs) {
-  const next = jobs.find((j) => j?.continued_from === previousId && j.id && !hubViewTerminal(j));
-  if (next) updateCwdLockHolder({ cwd: lock.holder.cwd, jobId: next.id });
-  else lock.release();
-  return next;
-}
 
 server.registerTool('dsh_worker_status', {
   title: 'DSH worker status',
-  description: 'List all DSH worker jobs in this session with live progress (turn/step, current tool, token usage) plus the cwd advisory locks (kind: "cwd-lock" entries show which workspace is held by which running job). Use it before dispatching into a busy workspace and to see whether spawned jobs are still running.',
-  inputSchema: {},
-}, async () => {
+  description: 'List worker progress, queued jobs, workspace locks and unresolved dispatches. Automatically matches lost replies to jobs by idempotency_key, including completed jobs.',
+  inputSchema: {
+    release_pending: z.string().min(1).optional().describe('Only after confirming the hub did not accept a pending-dispatch, pass its idempotency_key to release the reservation. Leaves worktrees untouched.'),
+  },
+}, async ({ release_pending }) => {
   const hubUp = await hubAvailable();
   // null means "the list did not arrive" (hub down or the fetch failed); []
   // means the hub answered and has no jobs. Only the latter may release locks:
@@ -712,7 +757,6 @@ server.registerTool('dsh_worker_status', {
   // A continuation can acquire a new job id while list() is in flight.
   // An older snapshot cannot prove that the new job is missing.
   const observedLocks = getCwdLocks();
-  const pending = [...pendingContinuations];
   const remote = hubUp ? await hub.list().catch(() => null) : null;
   // Only an actual array is an authoritative answer. A hub that answered 200
   // without a jobs field yields undefined, which must not be converted to []
@@ -720,9 +764,7 @@ server.registerTool('dsh_worker_status', {
   const arrived = Array.isArray(remote);
   const remoteJobs = arrived ? remote : [];
   if (arrived) {
-    for (const [lock, previousId] of pending) {
-      if (pendingContinuations.delete(lock)) reconcileContinuation(lock, previousId, remoteJobs);
-    }
+    reconcilePending(remoteJobs);
     // The list actually arrived: hub-held locks whose job is settled or gone
     // release now.
     for (const jobId of settledHubLockIds(remoteJobs, observedLocks)) releaseCwdLockByJobId(jobId);
@@ -734,14 +776,22 @@ server.registerTool('dsh_worker_status', {
   // confusing and makes the panel count a job as two workers.
   const localIds = new Set(local.map((j) => j.id));
   const remoteOnly = remoteJobs.filter((j) => !localIds.has(j?.id));
+  const pending = [];
+  for (const request of pendingDispatches) {
+    if (request.key === release_pending) {
+      request.lock?.release();
+      pendingDispatches.delete(request);
+      pending.push({ kind: 'pending-dispatch', status: 'released', idempotency_key: request.key, cwd: request.cwd, worktree: request.worktree });
+    } else pending.push(request.view);
+  }
   const locks = getCwdLocks().map((l, i) => ({
     kind: 'cwd-lock',
     id: `cwd-lock-${i + 1}`,
     cwd: l.cwd,
     holder: l.holder,
-    note: 'advisory workspace lock: a running worker holds this cwd, so a new dispatch to it is refused (unless allow_concurrent_cwd is set)',
+    note: 'A worker holds this workspace. New writers must queue or wait for it to be released.',
   }));
-  return text([...remoteOnly, ...local, ...locks]);
+  return text([...remoteOnly, ...local, ...locks, ...pending]);
 });
 
 server.registerTool('dsh_worker_result', {
@@ -753,16 +803,17 @@ server.registerTool('dsh_worker_result', {
   },
 }, async ({ job_id, wait_seconds }, extra) => {
   if (job_id.startsWith('hub-')) {
-    if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
+    if (!(await hubAvailable())) return text({ job_id, error: 'hub not reachable' });
     let view;
-    if (wait_seconds > 0) {
+    try {
       const waited = await waitAbortable(hub.get(job_id, wait_seconds), extra?.signal);
       if (waited.kind === 'aborted') return text({ job_id, detached: true, note: 'the caller cancelled the wait; the job is unchanged — poll again with dsh_worker_result' });
       view = waited.value;
-    } else {
-      view = await hub.get(job_id, 0).catch((e) => ({ error: e.message }));
+    } catch (err) {
+      return text({ job_id, error: err.message, hint: 'Check dsh_worker_status or poll dsh_worker_result again with this job_id.' });
     }
     if (view && view.id) {
+      reconcilePending([view]);
       attachOrigin(view, view.id);
       if (hubViewTerminal(view)) releaseCwdLockByJobId(job_id);
     }
@@ -869,14 +920,18 @@ server.registerTool('dsh_worker_history', {
     tier: z.enum(['flash', 'pro']).optional().describe('Filter by tier'),
     status: z.string().optional().describe('Filter by terminal status (done, failed, cancelled, needs_input)'),
     source: z.string().optional().describe('Filter by source (orchestrator id)'),
+    q: z.string().optional().describe('Search by title, job or session id, task, directory, project or model'),
+    project: z.string().optional().describe('Exact project name from stats.byProject'),
+    model: z.string().optional(),
+    from: z.string().optional().describe('Inclusive start time (ISO 8601)'),
+    to: z.string().optional().describe('Exclusive start time (ISO 8601)'),
+    sessionId: z.string().optional().describe('Return one session in chronological order, including continued_from links'),
     limit: z.number().int().min(1).max(500).default(50).describe('Maximum records to return'),
     offset: z.number().int().min(0).default(0).describe('Pagination offset (newest first)'),
   },
-}, async ({ tier, status, source, limit, offset }) => {
+}, async (filter) => {
   try {
-    const filter = { ...(tier === undefined ? {} : { tier }), ...(status === undefined ? {} : { status }), ...(source === undefined ? {} : { source }) };
-    const { records, total } = readHistory({ ...filter, limit, offset });
-    return text({ records, total, stats: historyStats(filter) });
+    return text(readHistory({ ...filter, includeStats: true }));
   } catch (err) { return text({ error: err?.message ?? String(err) }); }
 });
 
@@ -930,6 +985,8 @@ server.registerTool('dsh_worker_continue', {
 }, async ({ job_id, text: instruction, timeout_seconds }) => {
   if (!sessionConfig.enabled) return dispatchDisabled();
   if (!job_id.startsWith('hub-')) return text({ error: 'continuing is only supported for hub jobs' });
+  const pending = [...pendingDispatches].find((p) => p.previousId === job_id);
+  if (pending) return text(pending.view);
   if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
   try {
     let before;
@@ -951,30 +1008,10 @@ server.registerTool('dsh_worker_continue', {
     if (before?.disposing) return text({ error: 'worker is still disposing' });
     if (!before?.cwd || before.id !== job_id) return text({ error: fromHistory ? 'the historical job has no recorded workspace; cannot reserve its cwd' : 'hub did not identify the worker workspace' });
     const cwd = resolveWorkerCwd(before.cwd);
-    const lock = await acquireDispatchLock({
-      cwd, backend: 'hub', mode: 'hub', continueFrom: before.workspaceHeld ? job_id : undefined,
-    });
-    let view;
-    try {
-      view = await hub.continue(job_id, instruction, timeout_seconds);
-      if (!view?.id) throw new Error('hub returned no continuation id');
-    } catch (err) {
-      // A lost response can hide an accepted job. Reconcile, never resubmit.
-      if (err?.status >= 400 && err.status < 500) {
-        lock.release();
-        throw err;
-      }
-      const jobs = await hub.list().catch(() => null);
-      if (!Array.isArray(jobs)) {
-        pendingContinuations.set(lock, job_id);
-        return text({ error: 'Continuation outcome unknown. Workspace reserved. Check dsh_worker_status before retrying.', job_id });
-      }
-      view = reconcileContinuation(lock, job_id, jobs);
-      if (!view) throw err;
-    }
-    if (!lock.holder.jobId) updateCwdLockHolder({ cwd, jobId: view.id });
-    attachOrigin(view, view.id);
-    return text(view);
+    const { job, failure } = await dispatchToHub({
+      cwd, previous: before, key: `continue-${randomUUID()}`,
+    }, (options) => hub.continue(job_id, instruction, timeout_seconds, options));
+    return text(failure ?? job);
   } catch (err) { return text({ error: err?.message ?? String(err) }); }
 });
 
@@ -1050,7 +1087,7 @@ server.registerTool('dsh_workflow_plan', {
 
 server.registerTool('dsh_workflow_start', {
   title: 'Start a workflow run',
-  description: 'Execute a workflow template step by step in dependency order (each step is a hub worker job). Returns the run journal with per-step status/job_id/result. If the template requires approval and approved is not true, the run parks in awaiting_approval without dispatching; call dsh_workflow_approve. A failed step skips its dependents; dsh_workflow_resume re-runs only failed/skipped steps. Requires the hub.',
+  description: 'Execute a workflow template step by step in dependency order (each step is a hub worker job). Returns the run journal with per-step status/job_id/result. If the template requires approval and approved is not true, the run parks in awaiting_approval without dispatching; call dsh_workflow_approve. For a running snapshot poll dsh_workflow_status with run_id. Do not start a second run. Requires the hub.',
   inputSchema: {
     template_id: z.string(),
     args: z.record(z.any()).optional(),
@@ -1079,7 +1116,7 @@ server.registerTool('dsh_workflow_status', {
 
 server.registerTool('dsh_workflow_approve', {
   title: 'Approve a parked workflow run',
-  description: 'Approve an awaiting_approval workflow run and execute its steps. Requires the hub.',
+  description: 'Approve an awaiting_approval run. Poll dsh_workflow_status with run_id while running, without re-sending approval. Requires the hub.',
   inputSchema: { run_id: z.string() },
 }, async ({ run_id }) => {
   if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
@@ -1089,7 +1126,7 @@ server.registerTool('dsh_workflow_approve', {
 
 server.registerTool('dsh_workflow_resume', {
   title: 'Resume a failed workflow run',
-  description: 'Resume a failed or cancelled workflow run: finished steps are kept, failed/skipped steps are reset and re-run. Requires the hub.',
+  description: 'Resume a failed, cancelled or interrupted run. Completed steps are kept and interrupted jobs are checked before retrying. Poll dsh_workflow_status with run_id while running. Requires the hub.',
   inputSchema: { run_id: z.string() },
 }, async ({ run_id }) => {
   if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
