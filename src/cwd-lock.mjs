@@ -39,22 +39,22 @@ function readLockFile(key) {
   try { const raw = JSON.parse(readFileSync(lockPath(key), 'utf8')); return raw && typeof raw === 'object' ? raw : null; }
   catch { return null; }
 }
-function staleHolder(key) {
+function reclaimStaleLock(key) {
+  const path = lockPath(key);
   let raw;
-  try { raw = readFileSync(lockPath(key), 'utf8'); }
-  catch (err) { return err?.code === 'ENOENT'; }
+  try { raw = readFileSync(path, 'utf8'); }
+  catch (err) { if (err.code === 'ENOENT') return true; throw err; }
   let holder;
   try { holder = JSON.parse(raw); } catch {
-    // A half-created lock (open succeeded, write failed/crashed) must not
-    // wedge the workspace forever. Give a live writer a short grace window,
-    // then reclaim the unreadable file.
-    try { return Date.now() - statSync(lockPath(key)).mtimeMs > 5000; } catch { return false; }
+    // Allow a live writer to finish a partially written lock.
+    try { if (Date.now() - statSync(path).mtimeMs <= 5000) return false; }
+    catch (err) { if (err.code === 'ENOENT') return true; throw err; }
   }
-  if (!holder || !pidAlive(Number(holder.pid))) {
-    try { unlinkSync(lockPath(key)); } catch (e) { if (e?.code !== 'ENOENT') try { rmSync(lockPath(key), { force: true }); } catch {} }
-    return true;
-  }
-  return false;
+  if (holder && pidAlive(Number(holder.pid))) return false;
+  // Retry exclusive creation only once the file is gone. A failed removal
+  // must leave the directory mutex instead of spinning on EEXIST.
+  rmSync(path, { force: true });
+  return true;
 }
 function writeLockFile(key, holder) {
   try { mkdirSync(LOCK_DIR, { recursive: true }); writeFileSync(lockPath(key), JSON.stringify(holder)); } catch { /* disk lock best-effort */ }
@@ -63,7 +63,7 @@ const withDirMutex = fn => withFileMutex(MUTEX, fn);
 
 /**
  * A live lock file, other than this key's own, whose cwd overlaps key.
- * Dead holders are reclaimed on the spot, exactly like staleHolder.
+ * Dead holders are reclaimed on the spot.
  */
 function overlappingDiskHolder(key) {
   let names = [];
@@ -104,12 +104,12 @@ function acquireDiskLock(key, holder, continueFrom) {
         // Write the payload through the same exclusive descriptor: opening then
         // closing empty lets a concurrent process mistake our half-created lock
         // for a stale one and remove it.
-        writeFileSync(fd, JSON.stringify({ ...holder, pid: process.pid }));
-        closeSync(fd);
+        try { writeFileSync(fd, JSON.stringify({ ...holder, pid: process.pid })); }
+        finally { closeSync(fd); }
         return;
       } catch (err) {
         if (err?.code !== 'EEXIST') return; // no disk lock available; memory remains
-        if (staleHolder(key)) continue;
+        if (reclaimStaleLock(key)) continue;
         const existing = readLockFile(key) ?? { cwd: key, jobId: null, backend: 'unknown', mode: 'unknown', startedAt: null };
         // Reserve the warm job's exact lock without an unlink/recreate gap.
         // jobId:null prevents another continuation or a stale poll from
@@ -270,7 +270,8 @@ export function getCwdLocks() {
  * workspace during the disposal window.
  */
 export function hubViewTerminal(view) {
-  if (!Boolean(view) || view.originWriterAlive === false) return false;
+  // A saved cancellation may predate disposal of the live agent.
+  if (!view || view.originWriterAlive === false || view.from_history) return false;
   // Cancelling with keepSession leaves the agent warm for dsh_worker_continue.
   // That session can still write the workspace, so it is NOT settled: saying
   // otherwise releases the cwd lock and lets a second writer in.

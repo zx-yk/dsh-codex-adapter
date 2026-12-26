@@ -6,10 +6,17 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { WorkerRegistry } from '../src/hub/index.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { budgetProblem } from '../src/job-watchdog.mjs';
 import { hubSpawnSpec } from '../src/dispatch-spec.mjs';
 
+const home = mkdtempSync(join(tmpdir(), 'dsh-idempotency-'));
+process.env.HOME = process.env.USERPROFILE = home;
+test.after(() => rmSync(home, { recursive: true, force: true }));
+const { WorkerRegistry } = await import('../src/hub/index.mjs');
+const { appendHistory } = await import('../src/history.mjs');
 const shard = { publish() {}, writer: 'test' };
 
 function registry(ctxExtra = {}) {
@@ -75,11 +82,20 @@ test('dispatch idempotency key returns the original job and does not spawn twice
   await assert.rejects(() => r.spawn({ task: 'x', cwd: '/repo', idempotency_key: '' }), /idempotency_key/);
 });
 
+test('a retained dispatch key reuses the archived job without registering a second worker', async () => {
+  const r = registry();
+  appendHistory({ id: 'hub-archived', status: 'done', idempotencyKey: 'retained', result: 'saved' });
+  const job = await r.spawn({ task: 'same', idempotency_key: 'retained' });
+  assert.equal(job.id, 'hub-archived');
+  assert.equal(r.view(job).duplicate, true);
+  assert.equal(r.view(job, true).result, 'saved');
+  assert.equal(r.jobs.size, 0);
+});
+
 test('a missing idempotency job is replaced, not returned stale', async () => {
   const r = registry();
   r.idempotency.set('key-gone', 'hub-gone');
-  // The old job was pruned; spawn must start a NEW job and repoint the key,
-  // never return the stale id or keep it mapped to a missing job.
+  // Neither a live job nor retained history exists for this key.
   const out = await r.spawn({ task: 'x', cwd: '/repo', idempotency_key: 'key-gone' });
   assert.notEqual(out.id, 'hub-gone');
   assert.equal(r.idempotency.get('key-gone'), out.id);

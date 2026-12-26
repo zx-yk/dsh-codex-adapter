@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createScheduleStore, SCHEDULE_MIN_INTERVAL_SECONDS, SCHEDULE_MAX } from '../src/schedules.mjs';
@@ -64,6 +64,41 @@ test('once schedule fires once and disables itself', async () => {
   assert.equal(second.length, 0);
   assert.equal(dispatched.length, 1);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('restart mid-batch keeps earlier one-shots spent and recovers the interrupted registration', async t => {
+  const at = '2026-01-01T00:00:00Z';
+  const calls = [];
+  const { s, file, dir } = store({
+    dispatch: async (spec, register) => {
+      calls.push(spec);
+      const job = { id: 'job-' + spec.task };
+      if (spec.task === 'B') copyFileSync(file, before);
+      register(job);
+      if (spec.task === 'B') copyFileSync(file, after);
+      return job;
+    },
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const before = join(dir, 'before.json'), after = join(dir, 'after.json');
+  for (const task of ['A', 'B']) s.save({ name: task, task, kind: 'once', at });
+  await s.tick(Date.parse(at));
+  assert.ok(calls[1].idempotency_key);
+  assert.notEqual(calls[0].idempotency_key, calls[1].idempotency_key);
+
+  for (const snapshot of [before, after]) {
+    const replayed = [];
+    const reloaded = createScheduleStore({ file: snapshot, dispatch: async spec => {
+      replayed.push([spec.task, spec.idempotency_key]);
+      return { id: 'job-B' };
+    } });
+    await reloaded.tick(Date.parse(at));
+    assert.deepEqual(replayed, snapshot === before ? [['B', calls[1].idempotency_key]] : []);
+    assert.deepEqual(reloaded.list().map(x => [x.lastJobId, x.runs, x.enabled]), [
+      ['job-A', 1, false], ['job-B', 1, false],
+    ]);
+    assert.equal((await reloaded.tick(Date.parse(at))).length, 0);
+  }
 });
 
 test('disabled schedules do not tick; setEnabled toggles', async () => {
@@ -302,6 +337,27 @@ test('a failed one-shot dispatch stays armed and retries on the next tick', asyn
   assert.equal(rec.runs, 2);
   assert.equal((await s.tick(t0 + 2000)).length, 0);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('an unacknowledged one-shot keeps its key until registration, even across reload', async t => {
+  const keys = [];
+  const dispatch = async (spec, register) => {
+    keys.push(spec.idempotency_key);
+    if (keys.length === 1) return null;
+    register({ id: 'accepted' });
+    throw new Error('response lost after registration');
+  };
+  const { s, file, dir } = store({ dispatch });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  s.save({ task: 'work', name: 'once', kind: 'once', at: '2026-01-01T00:00:00Z' });
+  const [first] = await s.tick(Date.parse('2026-01-01T00:00:00Z'));
+  assert.equal(first.enabled, true);
+  const reloaded = createScheduleStore({ file, dispatch });
+  const [saved] = await reloaded.tick(Date.parse('2026-01-01T00:00:01Z'));
+  assert.equal(keys[0], keys[1]);
+  assert.equal(saved.lastJobId, 'accepted');
+  assert.equal(saved.enabled, false);
+  assert.equal(saved.pending, undefined);
 });
 
 test('updating without enabled preserves a disabled schedule', async () => {

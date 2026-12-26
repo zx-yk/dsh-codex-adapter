@@ -14,7 +14,14 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { WorkerRegistry } from '../src/hub/index.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const home = mkdtempSync(join(tmpdir(), 'adapter-interrupt-'));
+process.env.HOME = process.env.USERPROFILE = home;
+test.after(() => rmSync(home, { recursive: true, force: true }));
+const { WorkerRegistry } = await import('../src/hub/index.mjs');
 
 const shard = { publish() {}, writer: 'test' };
 
@@ -73,17 +80,45 @@ test('an interrupt bumps a counter the run loop can observe', async () => {
   assert.equal(job.interruptSeen ?? 0, 0, 'nothing has consumed it yet');
 });
 
-test('a settled job keeps the correction text for dsh_worker_continue', async () => {
+test('concurrent interrupts with one id cancel and steer once, even if steering fails', async () => {
+  for (const fail of [false, true]) {
+    const r = registry();
+    const calls = [];
+    const job = runningJob('hub-retry', calls);
+    r.jobs.set(job.id, job);
+    if (fail) job.handle.agent.steer = () => { calls.push(['steer']); throw new Error('inbox closed'); };
+    const send = () => r.message(job.id, 'one correction', { mode: 'interrupt', client_message_id: 'one' });
+    const attempts = [send(), send(), send()];
+    if (fail) {
+      await Promise.all(attempts.map(p => assert.rejects(p, /inbox closed/)));
+    } else {
+      const results = await Promise.all(attempts);
+      assert.deepEqual(results.map(x => x.delivery), ['interrupted', 'duplicate', 'duplicate']);
+      assert.equal((await send()).duplicate, true);
+    }
+    assert.equal(calls.filter(([kind]) => kind === 'cancel').length, 1);
+    assert.equal(calls.filter(([kind]) => kind === 'steer').length, 1);
+    assert.equal(job.pendingInterrupts.size, 0);
+    assert.equal(job.messageLog.length, 1);
+    assert.equal(job.messageLog[0].status, fail ? 'discarded' : 'queued');
+  }
+});
+
+test('cancel during an interrupt tells both callers to resend the undelivered correction', async () => {
   const r = registry();
   const calls = [];
   const job = runningJob('hub-i3', calls);
   r.jobs.set(job.id, job);
-  // Simulate a real stop landing while the interrupt converges.
-  const agent = job.handle.agent;
-  agent.whenIdle = async () => { job.status = 'cancelled'; calls.push(['whenIdle']); };
-  const out = await r.message(job.id, 'do this later', { mode: 'interrupt' });
-  assert.equal(out.delivery, 'interrupted-settled');
-  assert.equal(job.interruptedText, 'do this later');
+  const send = () => r.message(job.id, 'do this later', { mode: 'interrupt', client_message_id: 'late' });
+  const [first, retry] = await Promise.all([send(), send(), r.cancel(job.id)]);
+  for (const out of [first, retry]) {
+    assert.equal(out.accepted, false);
+    assert.equal(out.delivery, 'interrupted-settled');
+    assert.match(out.note, /resend.*dsh_worker_continue/);
+  }
+  assert.equal(retry.duplicate, true);
+  assert.equal(job.messageLog[0].status, 'discarded');
+  assert.equal(job.messages.refused, 1);
   assert.equal(calls.filter((c) => c[0] === 'steer').length, 0, 'no steer into a settled job');
 });
 

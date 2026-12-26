@@ -114,6 +114,29 @@ export function isExecuting(job: any): boolean {
   return job.status === 'running' && !job.queued && job.originWriterAlive !== false;
 }
 
+/** Auto refresh waits for an in-flight snapshot. A manual refresh supersedes
+ * it, and a stalled connection must not block the board indefinitely. */
+export function createJobPoll(load: (signal: AbortSignal) => Promise<any[]>, onJobs: (jobs: any[]) => void, onError: (error: any) => void) {
+  let pending: AbortController | null = null;
+  const cancel = () => { pending?.abort(); pending = null; };
+  const refresh = async (force = false) => {
+    if (pending && !force) return;
+    cancel();
+    const request = pending = new AbortController();
+    const timeout = setTimeout(() => request.abort(), 30_000);
+    try {
+      const jobs = await load(request.signal);
+      if (request === pending) onJobs(jobs);
+    } catch (error) {
+      if (request === pending) onError(error);
+    } finally {
+      clearTimeout(timeout);
+      if (request === pending) pending = null;
+    }
+  };
+  return { refresh, cancel };
+}
+
 /** A short job can start and finish between polls. Ignore older jobs first seen
  * after a reconnect, but still report transitions of jobs active at mount. */
 export function jobNoticeChanges(previous: Map<string, string> | null, jobs: any[], mountedAt: number) {

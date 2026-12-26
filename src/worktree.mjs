@@ -2,13 +2,12 @@
 //
 // A worktree gives one worker its own checkout + branch of a repository, so
 // several writers can run at once without corrupting one tree (the cwd lock
-// only refuses the second writer). Creation is all-or-nothing: any git
-// failure removes the partial directory/branch and throws a readable error.
+// only refuses the second writer). Git owns the checkout and its removal.
 
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { existsSync, mkdirSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { randomBytes } from 'node:crypto';
 
@@ -64,31 +63,37 @@ export async function createWorktree({ cwd, name } = {}) {
   try {
     await gitAsync('worktree', 'add', '-b', branch, path, baseCommit);
   } catch (err) {
-    try { rmSync(path, { recursive: true, force: true }); } catch {}
-    try { git(['branch', '-D', branch], root); } catch {}
+    // A failed 'add' can mean the branch or directory already belonged to
+    // somebody else. Only Git knows which part of the checkout it created.
     const detail = (err?.stderr ?? err?.message ?? String(err)).toString().trim().slice(0, 400);
     throw new Error(`could not create worktree for ${root}: ${detail}`);
   }
   return { path, branch, base_commit: baseCommit, repository_root: root };
 }
 
-/**
- * Remove a worktree created by createWorktree (idempotent). The branch is
- * deleted only when `deleteBranch` is true and it is not checked out.
- */
+/** Remove only a registered adapter checkout. Git may refuse a locked tree. */
 export function removeWorktree({ repository_root, path, branch, deleteBranch = true } = {}) {
-  const root = repository_root ?? (path ? repoRootOf(path) : null);
   if (!path) throw new Error('removeWorktree needs a path');
   const out = { path, removed: false, branch_deleted: false };
-  if (root) {
-    try { git(['worktree', 'remove', '--force', path], root); out.removed = true; } catch {}
-    if (!out.removed) { try { rmSync(path, { recursive: true, force: true }); out.removed = true; } catch {} }
-    try { git(['worktree', 'prune'], root); } catch {}
-    if (deleteBranch && branch) {
-      try { git(['branch', '-D', branch], root); out.branch_deleted = true; } catch {}
+  const [main, ...linked] = listWorktrees(repository_root ?? path);
+  const tree = linked.find(entry => relative(entry.path, path) === '');
+  if (!tree && !existsSync(path)) return out; // already removed
+  // Path-only cleanup is for our own checkout pool. A moved checkout
+  // requires its original branch as an explicit match.
+  const inPool = relative(join(homedir(), '.dsh', 'worktrees'), dirname(dirname(resolve(path)))) === '';
+  const expected = branch || (inPool && `dsh/${slug(basename(path))}`);
+  if (!tree?.branch?.startsWith('dsh/') || expected !== tree.branch) {
+    throw new Error(`not a matching DSH worktree: ${path}`);
+  }
+  git(['worktree', 'remove', '--force', '--', tree.path], main.path);
+  out.removed = true;
+  if (deleteBranch && branch) {
+    try {
+      git(['branch', '-D', '--', tree.branch], main.path);
+      out.branch_deleted = true;
+    } catch (err) {
+      out.branch_error = String(err.stderr || err.message).trim();
     }
-  } else {
-    try { rmSync(path, { recursive: true, force: true }); out.removed = true; } catch {}
   }
   return out;
 }

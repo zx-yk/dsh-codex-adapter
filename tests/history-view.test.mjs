@@ -72,6 +72,14 @@ test('history sends real page offsets and preserves search text and group names'
   assert.equal(session.searchParams.get('offset'), '0');
 });
 
+test('project drill-down sends the exact id instead of a disambiguated display label', () => {
+  const filters = { project: 'api · /a/api', project_id: '/a/api + 库', status: 'failed' };
+  const { searchParams } = new URL(historyPath(filters, 0), 'http://localhost');
+  assert.equal(searchParams.get('project_id'), filters.project_id);
+  assert.equal(searchParams.has('project'), false);
+  assert.equal(searchParams.get('status'), 'failed');
+});
+
 test('filter end date includes the whole local day and grouping uses the start date', () => {
   const date = '2026-12-31';
   const { searchParams } = new URL(historyPath({ from: date, to: date }, 0), 'http://localhost');

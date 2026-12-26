@@ -3,31 +3,52 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { verifyDownload } from './release-artifact.mjs';
 
 async function checked(response, label) {
-  if (!response.ok) throw new Error(`${label}: HTTP ${response.status} ${response.statusText}`);
+  if (!response.ok) throw Object.assign(new Error(`${label}: HTTP ${response.status} ${response.statusText}`), { status: response.status });
   return response;
 }
 
-export async function npmTarball({ name, version }, request = fetch) {
+export async function npmTarball({ name, version }, request = fetch, signal) {
   const url = `https://registry.npmjs.org/${encodeURIComponent(name)}/${version}`;
-  const response = await request(url, { cache: 'no-store' });
+  const response = await request(url, { cache: 'no-store', signal });
   if (response.status === 404) return null;
   const { dist } = await (await checked(response, 'npm lookup')).json();
-  const tarball = await checked(await request(dist.tarball), 'npm download');
+  const tarball = await checked(await request(dist.tarball, { cache: 'no-store', signal }), 'npm download');
   return Buffer.from(await tarball.arrayBuffer());
 }
 
-export async function publishNpm(pkg, expected, publish, existing, read = npmTarball) {
-  let bytes = existing;
-  if (!bytes) {
-    await publish();
-    // A newly published version can take a few seconds to reach the read endpoint.
-    for (const ms of [0, 1000, 2000, 5000, 10000]) {
-      if (ms) await delay(ms);
-      bytes = await read(pkg);
-      if (bytes) break;
+// Only a missing version at the first preflight lookup permits an upload.
+// Once metadata exists, a missing archive is propagation lag, even if the
+// next request hits a registry replica without the version metadata.
+export async function readNpmRelease(pkg, { preflight = false, request = fetch, now = Date.now, sleep = delay, log = console.log } = {}) {
+  const label = `${pkg.name}@${pkg.version}`;
+  const timeout = 10 * 60_000;
+  const deadline = now() + timeout;
+  const signal = AbortSignal.timeout(timeout);
+  let pause = 1000;
+  while (now() < deadline) {
+    let missing = 'metadata';
+    try {
+      const bytes = await npmTarball(pkg, request, signal);
+      if (bytes || preflight) return bytes;
+    } catch (err) {
+      if (signal.aborted) break;
+      if (err.status !== 404) throw err;
+      missing = 'tarball';
+      preflight = false;
     }
-    if (!bytes) throw new Error(`npm has not returned ${pkg.name}@${pkg.version} yet`);
+    const remaining = deadline - now();
+    if (remaining <= 0) break;
+    const wait = Math.min(pause, remaining);
+    log(`npm ${label} ${missing} returned HTTP 404. Waiting ${Math.ceil(wait / 1000)}s (${Math.ceil(remaining / 1000)}s remaining).`);
+    await sleep(wait);
+    pause = Math.min(30_000, pause * 2);
   }
+  throw new Error(`npm has not returned ${label} after 10 minutes. Retry with --resume --tarball <tested-file> and include --draft to finish the GitHub release.`);
+}
+
+export async function publishNpm(pkg, expected, publish, existing, read = readNpmRelease) {
+  if (!existing) await publish();
+  const bytes = existing ?? await read(pkg);
   verifyDownload(`npm ${pkg.name}@${pkg.version}`, bytes, expected);
 }
 
@@ -76,6 +97,9 @@ export async function githubRelease({ repo, tag, token, filename }, request = fe
     },
     async finish(expected) {
       if (release.draft) {
+        // The npm readback may have taken minutes. Check the asset again
+        // before making the draft public.
+        verifyDownload(`GitHub draft ${tag}`, await download(), expected);
         release = await api(`${root}/${release.id}`, { method: 'PATCH', json: { draft: false } });
       }
       if (release.draft || release.tag_name !== tag) throw new Error(`GitHub did not publish ${tag}`);

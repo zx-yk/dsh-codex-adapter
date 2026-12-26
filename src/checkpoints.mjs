@@ -20,11 +20,11 @@
 //     files are preserved by restore (never deleted), but edits a worker made
 //     to them cannot be rolled back.
 //   - Ignored files are neither recorded nor removed.
-//   - Restore resets the index to the recorded head, so the staged/unstaged
+//   - Restore resets the index within cwd to HEAD, so the staged/unstaged
 //     split at checkpoint time is not recreated (file contents are).
 //   - If the worker committed, restore refuses unless `force: true`, which
-//     also resets the branch back to the recorded head (like a hard reset,
-//     dropping the worker's commits from the branch).
+//     resets the branch only for a repository-root checkpoint. A subdirectory
+//     restore always leaves the current branch and sibling directories intact.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -186,8 +186,8 @@ export function createCheckpoint({ cwd, jobId, dir } = {}) {
 /**
  * Put the working tree back to the checkpoint's snapshot.
  * Refuses while a merge/rebase/cherry-pick/revert is in progress, or when HEAD
- * moved since the checkpoint (pass force: true to also reset the branch back
- * to the recorded head, discarding commits made since).
+ * moved since the checkpoint. Force resets the branch at the repository
+ * root only. Subdirectories restore their contents against the current HEAD.
  * @param {string} id
  * @param {{dir?: string, force?: boolean}} opts
  * @returns {{id: string, restored: true, removed: string[], headReset: boolean, note?: string}}
@@ -225,55 +225,38 @@ export function restoreCheckpoint(id, { dir, force = false } = {}) {
     throw gitFailure(err, `cannot restore checkpoint ${id}: cannot resolve HEAD`);
   }
   const movedHead = currentHead !== record.head;
-  if (movedHead) {
-    if (!force) {
-      throw new Error(`checkpoint ${id} was taken at ${record.head} but HEAD is now ${currentHead}; pass force: true to reset the branch back to the checkpoint`);
-    }
-    try { git(['reset', '-q', '--hard', record.head], cwd); } catch (err) {
-      throw gitFailure(err, `could not reset ${cwd} to checkpoint head ${record.head}`);
-    }
-  }
-
-  // `git checkout <tree> -- .` only writes paths present in <tree>; a tracked
-  // file the snapshot itself had deleted would otherwise keep the worker's copy.
-  let deletedAtSnapshot = [];
-  if (record.stash) {
-    try {
-      deletedAtSnapshot = git(['diff', '--relative', '--no-renames', '--name-only', '--diff-filter=D', '-z', record.head, record.stash], cwd, { raw: true })
-        .split('\0')
-        .filter(Boolean);
-    } catch (err) {
-      throw gitFailure(err, `could not read the deleted paths of checkpoint ${id}`);
-    }
+  const headReset = movedHead && !git(['rev-parse', '--show-prefix'], cwd);
+  if (movedHead && !force) {
+    const action = headReset ? 'reset the branch back to the checkpoint' : `restore only ${cwd} without moving HEAD`;
+    throw new Error(`checkpoint ${id} was taken at ${record.head} but HEAD is now ${currentHead}; pass force: true to ${action}`);
   }
   const treeish = record.stash ?? record.head;
+  const keep = new Set(record.untracked);
+  let present;
   try {
-    git(['checkout', treeish, '--', '.'], cwd);
-    for (const rel of deletedAtSnapshot) rmSync(join(cwd, rel), { force: true });
-    // checkout stages what it writes; put the index back at the recorded head
-    // so the snapshot's diff is left unstaged, like a normal working tree.
-    git(['reset', '-q', '--mixed', record.head, '--', '.'], cwd);
+    // First put only the index back at the original baseline. A file that
+    // was untracked when saved must survive even if a worker committed it.
+    git(['reset', '-q', record.head, '--', '.'], cwd);
+    if (git(['ls-tree', record.head, '--', '.'], cwd) || (record.stash && git(['ls-tree', treeish, '--', '.'], cwd))) {
+      git(['restore', '--source', treeish, '--staged', '--worktree', '--', '.'], cwd);
+    }
+    // Enumerate while the index still describes the snapshot. Files staged
+    // at snapshot time will become untracked again when the index is reset.
+    present = git(['ls-files', '--others', '--exclude-standard', '-z'], cwd, { raw: true }).split('\0').filter(Boolean);
+    if (headReset) git(['reset', '-q', '--mixed', record.head], cwd);
+    else git(['reset', '-q', 'HEAD', '--', '.'], cwd);
   } catch (err) {
-    throw gitFailure(err, `could not restore tracked files for checkpoint ${id} in ${cwd}`);
+    throw gitFailure(err, `could not restore checkpoint ${id} in ${cwd}`);
   }
 
-  // Delete untracked files the worker added; keep ones recorded at checkpoint
-  // time (their contents were never captured, so deleting them would lose data).
-  let present = [];
-  try {
-    present = git(['ls-files', '--others', '--exclude-standard', '-z'], cwd, { raw: true }).split('\0').filter(Boolean);
-  } catch (err) {
-    throw gitFailure(err, `could not list untracked files after restoring checkpoint ${id}`);
-  }
-  const keep = new Set(Array.isArray(record.untracked) ? record.untracked : []);
   const removed = [];
   for (const rel of present) {
     if (keep.has(rel)) continue;
     try { rmSync(join(cwd, rel), { force: true }); removed.push(rel); } catch { /* report only what we removed */ }
   }
 
-  const result = { id: record.id, restored: true, removed, headReset: movedHead };
-  if (keep.size > 0) {
+  const result = { id: record.id, restored: true, removed, headReset };
+  if (record.untracked?.length) {
     result.note = 'untracked files present at checkpoint time are not stored in the stash; they were kept, so edits the worker made to them remain';
   }
   return result;

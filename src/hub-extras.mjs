@@ -31,16 +31,19 @@ export function buildWorkflowStore(hub, { file, responseWaitMs } = {}) {
   return createWorkflowStore({
     file: file ?? join(CONFIG_DIR, 'workflows.json'),
     responseWaitMs,
-    dispatch: async (spec, previous) => {
+    dispatch: async (spec, previous, onRegistered) => {
       const sourceCwd = spec.cwd ?? process.cwd();
-      const reuse = spec.isolation === 'worktree' && previous && existsSync(previous.path);
-      if (reuse) {
-        // Keep any edits from the failed attempt on the original branch.
-        const registered = listWorktrees(sourceCwd).find(tree => resolve(tree.path) === resolve(previous.path));
-        if (registered?.branch !== previous.branch) throw new Error(`workflow worktree no longer on ${previous.branch}: ${previous.path}`);
+      let worktree;
+      if (spec.isolation === 'worktree' && previous) {
+        // A moved checkout still owns its uncommitted edits. Never silently start over.
+        const [, ...linked] = listWorktrees(sourceCwd);
+        const matches = linked.filter(tree => tree.branch === previous.branch && existsSync(tree.path));
+        if (matches.length !== 1) throw new Error(`cannot locate a unique workflow worktree for ${previous.branch}: ${previous.path}`);
+        worktree = { ...previous, path: resolve(matches[0].path) };
       }
-      const cwd = reuse ? previous.path : sourceCwd;
+      const cwd = worktree?.path ?? sourceCwd;
       return hub.spawn({
+        idempotency_key: spec.idempotency_key,
         task: spec.task,
         tier: spec.tier ?? 'flash',
         effort: spec.effort ?? 'high',
@@ -51,10 +54,10 @@ export function buildWorkflowStore(hub, { file, responseWaitMs } = {}) {
         ...(spec.model === undefined ? {} : { model: spec.model }),
         ...(spec.role === undefined ? {} : { role: spec.role }),
         ...(spec.budget === undefined ? {} : { budget: spec.budget }),
-        ...(reuse ? { worktree: previous } : { isolation: spec.isolation }),
+        ...(worktree ? { worktree } : { isolation: spec.isolation }),
         origin_chain: [{ source: 'workflow', backend: 'hub', cwd }],
         origin_depth: 1,
-      });
+      }, onRegistered);
     },
     findJob: id => hub.jobs?.get(id) ?? readHistoryRecord(id),
     wait: async (jobId, timeoutSeconds) => {
@@ -77,7 +80,8 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
   const checkpointDir = join(configDir, 'checkpoints');
   const scheduleStore = createScheduleStore({
     file: join(configDir, 'schedules.json'),
-    dispatch: async (spec) => hub.spawn({
+    dispatch: async (spec, onRegistered) => hub.spawn({
+      idempotency_key: spec.idempotency_key,
       task: spec.task,
       tier: spec.tier ?? 'flash',
       effort: spec.effort ?? 'high',
@@ -89,7 +93,7 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
       ...(spec.budget === undefined ? {} : { budget: spec.budget }),
       origin_chain: [{ source: 'schedule', backend: 'hub', cwd: spec.cwd ?? process.cwd() }],
       origin_depth: 1,
-    }),
+    }, onRegistered),
   });
   const missionStore = createMissionStore({ file: join(configDir, 'missions.json') });
   const memoryStore = createMemoryStore({ file: join(configDir, 'memory.json') });

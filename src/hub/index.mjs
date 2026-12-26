@@ -11,11 +11,11 @@ import { installedVersion, fetchUpdateStatus } from '../update-center.mjs';
 import { homedir } from 'node:os';
 import { isAbsoluteCwd, canonicalCwd } from '../paths.mjs';
 import { acquireCwdLock, CwdLockError, cwdOverlaps, hubViewTerminal, normalizeCwd } from '../cwd-lock.mjs';
-import { createShardWriter, readMergedStatus } from '../status-shard.mjs';
+import { activeJob, createShardWriter, readMergedStatus } from '../status-shard.mjs';
 import { createWorktree, removeWorktree } from '../worktree.mjs';
 import { procAlive, killWorkerProcess, parsePid, ProcKillRefused } from '../proc-kill.mjs';
 import { installWorkerQuestionHandoff } from '../worker-question.mjs';
-import { appendHistory, backfillHistory, readHistory, readHistoryIds, readHistoryRecord, updateSessionProject } from '../history.mjs';
+import { appendHistory, archivedJob, backfillHistory, readHistory, readHistoryByKey, readHistoryIds, readHistoryRecord, updateSessionProject } from '../history.mjs';
 import { DEFAULT_STALL_SECONDS, jobProblem, budgetProblem, quietSeconds } from '../job-watchdog.mjs';
 import { prepareSandboxTemp } from '../sandbox-temp.mjs';
 import { createWorkflowStore } from '../workflows.mjs';
@@ -397,6 +397,10 @@ export class WorkerRegistry {
   }
 
   view(job, withResult = false, summary = false) {
+    if (job.from_history) {
+      const { result, ...record } = job;
+      return { ...record, ...(withResult && { result }), duplicate: true };
+    }
     const v = {
       id: job.id, sessionId: job.sessionId, tier: job.tier, model: job.model, provider: job.provider,
       effort: job.effort, status: job.status, source: job.source, task: clipTask(job.task),
@@ -633,7 +637,7 @@ export class WorkerRegistry {
     }
   }
 
-  register(job, queueIfBusy = false) {
+  register(job, queueIfBusy = false, onRegistered) {
     job.lockPath = normalizeCwd(job.cwd);
     const blocker = this.claimWorkspace(job);
     if (blocker) {
@@ -645,8 +649,10 @@ export class WorkerRegistry {
       job.deadlineAt = null;
       job.waitingFor = blocker.id;
       job.queuePosition = blocker.position;
-      this.waiting.add(job);
     }
+    // Journal the accepted job before the agent can perform any work.
+    onRegistered?.(job);
+    if (job.queued) this.waiting.add(job);
     this.jobs.set(job.id, job);
     this.sessionJobs.set(job.sessionId, job);
     if (job.idempotencyKey) this.idempotency.set(job.idempotencyKey, job.id);
@@ -664,7 +670,15 @@ export class WorkerRegistry {
   drainQueue() {
     for (const job of this.waiting) {
       if (job.status === 'running') {
-        const blocker = this.claimWorkspace(job);
+        let blocker;
+        try { blocker = this.claimWorkspace(job); }
+        catch (err) {
+          // A failed lock retry ends this job through its normal wake/finally
+          // path. Other queued workspaces can still make progress.
+          job.status = 'failed';
+          job.failureKind = 'cwd_lock';
+          job.error = err.message;
+        }
         if (blocker) {
           job.waitingFor = blocker.id;
           job.queuePosition = blocker.position;
@@ -684,7 +698,7 @@ export class WorkerRegistry {
           }
           continue;
         }
-        Object.assign(job, jobTiming(job.timeoutSeconds));
+        if (job.status === 'running') Object.assign(job, jobTiming(job.timeoutSeconds));
       }
       this.waiting.delete(job);
       job.queued = false;
@@ -730,18 +744,18 @@ export class WorkerRegistry {
     return job;
   }
 
-  async spawn(payload) {
+  async spawn(payload, onRegistered) {
     const key = payload.idempotency_key;
-    if (key === undefined) return this.startJob(payload);
-    const prior = this.jobs.get(this.idempotency.get(key));
+    if (key === undefined) return this.startJob(payload, onRegistered);
+    const prior = this.jobs.get(this.idempotency.get(key)) ?? archivedJob(readHistoryByKey(key));
     if (prior) return prior;
     if (this.starting.has(key)) return this.starting.get(key);
-    const start = this.startJob(payload);
+    const start = this.startJob(payload, onRegistered);
     this.starting.set(key, start);
     try { return await start; } finally { this.starting.delete(key); }
   }
 
-  async startJob({ manage_lock: manageLock = false, queue_if_busy: queueIfBusy, task, tier = 'flash', effort = 'high', cwd, source = 'api', provider, model, preset, timeout_seconds, lease_seconds, allow_concurrent_cwd: allowConcurrentCwd = false, budget, idempotency_key: idempotencyKey, role: roleRaw, worktree, isolation }) {
+  async startJob({ manage_lock: manageLock = false, queue_if_busy: queueIfBusy, task, tier = 'flash', effort = 'high', cwd, source = 'api', provider, model, preset, timeout_seconds, lease_seconds, allow_concurrent_cwd: allowConcurrentCwd = false, budget, idempotency_key: idempotencyKey, role: roleRaw, worktree, isolation }, onRegistered) {
     if (typeof task !== 'string' || task.trim() === '') {
       throw new Error('task must be a non-empty string');
     }
@@ -850,8 +864,9 @@ export class WorkerRegistry {
       ...(lease_seconds === undefined ? {} : { lease: { seconds: lease_seconds, expiresAt: Date.now() + lease_seconds * 1000 } }),
     };
     try {
-      this.register(job, queueIfBusy ?? (manageLock && cfg.queue_if_busy === true));
+      this.register(job, queueIfBusy ?? (manageLock && cfg.queue_if_busy === true), onRegistered);
     } catch (err) {
+      job.releaseLock?.();
       if (createCheckout) removeWorktree(worktree);
       throw err;
     }
@@ -1081,7 +1096,13 @@ export class WorkerRegistry {
     if ((mode === 'steer' || mode === 'interrupt') && typeof agent.steer !== 'function') throw new Error('this worker does not support live messages');
     if (clientMessageId !== undefined) {
       if (typeof clientMessageId !== 'string' || clientMessageId.trim() === '' || clientMessageId.length > 200) throw new Error('client_message_id must be a non-empty string up to 200 chars');
-      if ((job.messageLog ?? []).some((m) => m.id === clientMessageId)) {
+      const pending = job.pendingInterrupts?.get(clientMessageId);
+      if (pending) {
+        const { outcome, error } = await pending;
+        if (error) throw error;
+        if (!outcome.accepted) return { ...outcome, duplicate: true };
+      }
+      if (pending || job.messageLog?.some((m) => m.id === clientMessageId)) {
         return { accepted: true, job_id: id, message_id: clientMessageId, delivery: 'duplicate', duplicate: true };
       }
     }
@@ -1147,7 +1168,10 @@ export class WorkerRegistry {
       const barrier = new Promise((resolve) => { releaseBarrier = resolve; });
       job.redirectBarriers ??= [];
       job.redirectBarriers.push(barrier);
-      let outcome;
+      // Reserve the id before cancel() or whenIdle(). Concurrent retries
+      // share the outcome even before the message reaches the inbox ledger.
+      if (clientMessageId !== undefined) (job.pendingInterrupts ??= new Map()).set(clientMessageId, barrier);
+      let outcome, error;
       try {
         if (typeof agent.cancel === 'function') {
           try { agent.cancel({ kind: 'user' }, { keepInbox: true }); } catch { /* older host: steer only */ }
@@ -1160,11 +1184,12 @@ export class WorkerRegistry {
           await Promise.race([agent.whenIdle(), timeout]).finally(() => clearTimeout(timer));
         } catch { /* ignore */ }
         if (job.status !== 'running') {
-          // A real stop (dsh_worker_cancel) landed first. Keep the text on the
-          // record so the caller can deliver it with dsh_worker_continue.
-          job.interruptedText = String(text);
+          this.noteMessage(job, message, 'discarded', mode);
           this.publish();
-          outcome = { accepted: true, job_id: id, message_id: message.id, delivery: 'interrupted-settled', note: 'the job settled before the correction landed; dsh_worker_continue delivers it' };
+          outcome = {
+            accepted: false, job_id: id, message_id: message.id, delivery: 'interrupted-settled',
+            note: 'The job stopped before the correction was delivered. To apply it, resend the correction explicitly in dsh_worker_continue.',
+          };
         } else {
           this.noteMessage(job, message, 'queued', mode);
           agent.steer(message);
@@ -1172,14 +1197,13 @@ export class WorkerRegistry {
           outcome = { accepted: true, job_id: id, message_id: message.id, delivery };
         }
       } catch (err) {
-        // The steer failed after the turn was aborted: record the text so the
-        // caller can still deliver it, and do not claim the interrupt landed.
-        this.noteMessage(job, message, 'discarded');
-        job.interruptedText = String(text);
+        error = err;
+        this.noteMessage(job, message, 'discarded', mode);
         this.publish();
         throw err;
       } finally {
-        releaseBarrier();
+        job.pendingInterrupts?.delete(clientMessageId);
+        releaseBarrier({ outcome, error });
       }
       return outcome;
     }
@@ -1332,7 +1356,7 @@ export class WorkerRegistry {
 
   /** Continue a settled hub job in the same worker session. */
   async continueJob(id, text, { timeout_seconds, manage_lock, idempotency_key } = {}) {
-    const existing = this.jobs.get(this.idempotency.get(idempotency_key));
+    const existing = this.jobs.get(this.idempotency.get(idempotency_key)) ?? archivedJob(readHistoryByKey(idempotency_key));
     if (existing) return existing;
     let previous = this.jobs.get(id);
     if (!previous) {
@@ -2161,8 +2185,11 @@ export async function apply(ctx) {
             // Machine-wide view: this hub's live jobs plus fresh shards from
             // other writers (standalone MCP sessions, other hub instances).
             const summary = url.searchParams.get('summary') === '1';
-            const own = [...hub.jobs.values()].map((j) => ({ ...hub.view(j, false, summary), origin: hub.shard.writer }));
-            const foreign = readMergedStatus({ excludeWriter: hub.shard.writer });
+            const activeOnly = url.searchParams.get('active_only') === '1';
+            const key = url.searchParams.get('idempotency_key');
+            const matches = j => (!activeOnly || activeJob(j)) && (!key || (j.idempotencyKey ?? j.idempotency_key) === key);
+            const own = [...hub.jobs.values()].filter(matches).map(j => ({ ...hub.view(j, false, summary), origin: hub.shard.writer }));
+            const foreign = readMergedStatus({ excludeWriter: hub.shard.writer }).filter(matches);
             if (summary) for (const job of foreign) delete job.events;
             return sendJson(res, 200, { ok: true, jobs: [...own, ...foreign] });
           }
@@ -2174,6 +2201,10 @@ export async function apply(ctx) {
               // A job listed from another writer's shard has no local handle
               // to wait on, but its current snapshot is still readable.
               const foreign = readMergedStatus({ excludeWriter: hub.shard.writer }).find((j) => j.id === parts[0]);
+              if (!foreign || foreign.originWriterAlive === false || hubViewTerminal(foreign)) {
+                const saved = archivedJob(readHistoryRecord(parts[0]));
+                if (saved) return sendJson(res, 200, { ok: true, job: saved });
+              }
               if (foreign) return sendJson(res, 200, { ok: true, job: foreign, foreign: true });
               return sendJson(res, 404, { ok: false, error: 'no such job' });
             }
@@ -2253,14 +2284,8 @@ export async function apply(ctx) {
             const body = await readBody(req);
             const text = typeof body?.message === 'string' ? body.message : '';
             if (!text.trim()) return sendJson(res, 400, { ok: false, error: 'message is required' });
-            // 'interrupt' aborts the active turn before delivering, 'queue'
-            // schedules a separate next turn, anything else stays 'steer'.
-            const mode = ['interrupt', 'queue'].includes(body?.mode) ? body.mode : 'steer';
-            const position = ['front', 'back'].includes(body?.position) ? body.position : 'back';
-            const clientMessageId = typeof body?.client_message_id === 'string' && body.client_message_id.trim() !== ''
-              ? body.client_message_id : undefined;
             try {
-              const result = await hub.message(parts[0], text, { mode, position, ...(clientMessageId === undefined ? {} : { client_message_id: clientMessageId }) });
+              const result = await hub.message(parts[0], text, body);
               return sendJson(res, 200, { ok: true, ...result });
             } catch (err) {
               return sendJson(res, err?.message?.startsWith('no such job') ? 404 : 409, { ok: false, error: err?.message ?? String(err) });
@@ -2622,7 +2647,7 @@ export async function apply(ctx) {
         if (req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'GET only' });
         try {
           const url = new URL(req.url, 'http://localhost');
-          const filter = Object.fromEntries(['tier', 'status', 'source', 'q', 'project', 'model', 'from', 'to', 'sessionId']
+          const filter = Object.fromEntries(['tier', 'status', 'source', 'q', 'project', 'project_id', 'idempotency_key', 'model', 'from', 'to', 'sessionId']
             .map((key) => [key, url.searchParams.get(key) || undefined]));
           const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 100));
           const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);

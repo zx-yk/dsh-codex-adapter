@@ -10,7 +10,7 @@ import { DoctorPanel, updateState } from './doctor-panel';
 import { JobNotices, ProjectAttachment, canNotifyDesktop } from './job-feedback';
 import { S } from './styles';
 
-import { reconcileGhosts, displayJobs, groupJobs, workspaceKey, basenameOf, abbrevPath, workspaceLocks, lockBadgeOf, statusInfoOf, ghostPidOf, procBadgeOf, dueProcProbes, budgetSummary, jobMetaChips, messageLedgerSummary, elapsedOf, formatElapsed, isQueued, isExecuting } from './jobs-view';
+import { createJobPoll, reconcileGhosts, displayJobs, groupJobs, workspaceKey, basenameOf, abbrevPath, workspaceLocks, lockBadgeOf, statusInfoOf, ghostPidOf, procBadgeOf, dueProcProbes, budgetSummary, jobMetaChips, messageLedgerSummary, elapsedOf, formatElapsed, isQueued, isExecuting } from './jobs-view';
 
 // Build-time snapshot of the worker-profile registry — the same descriptors
 // dsh_worker_config returns as worker_profiles (name / backend / label /
@@ -509,7 +509,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
 
   const [jobsLoaded, setJobsLoaded] = useState(false); // first OK snapshot arrived
   const expandedJobRef = useRef<string | null>(null);
-  const jobsErrorRef = useRef('');
+  const [jobsError, setJobsError] = useState('');
   const [hoverTask, setHoverTask] = useState<{ id: string; text: string; right: number; top: number; bottom: number; flip: boolean; source: 'jobs' | 'ghost' } | null>(null);
   const [desktopNotices, setDesktopNotices] = useState(() => readLocalFlag(DESKTOP_NOTICE_KEY));
   const [status, setStatus] = useState<any>(null);
@@ -558,7 +558,6 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   const jobCursor = useRef<Record<string, number>>({});
   const jobLoading = useRef<Set<string>>(new Set());
   const terminalFetched = useRef<Record<string, string>>({});
-  const jobsSeq = useRef(0);
   const [provForm, setProvForm] = useState<{
     originalId?: string; name: string; type: 'api' | 'cli'; models: string;
     base_url: string; api_key: string; imagegen_model: string;
@@ -603,7 +602,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   /** Every request carries the active locale: the panel is the authority on it
    * (DSH's setting may be unset), and the hub localizes its own strings from it. */
   const withLang = useCallback((path: string) => `${API}${path}${path.includes('?') ? '&' : '?'}lang=${locale === 'zh' ? 'zh' : 'en'}`, [locale]);
-  const get = useCallback(async (path: string) => readJson(await fetch(withLang(path), { cache: 'no-store' }), path), [readJson, withLang]);
+  const get = useCallback(async (path: string, signal?: AbortSignal) => readJson(await fetch(withLang(path), { cache: 'no-store', signal }), path), [readJson, withLang]);
   const post = useCallback(async (path: string, body: any) => readJson(await fetch(withLang(path), {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ ...body, lang: locale === 'zh' ? 'zh' : 'en' }),
@@ -707,16 +706,23 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   }, [ghosts, withLang, probeOne, copy, locale]);
 
 
+  const jobsPoll = useMemo(() => createJobPoll(async (signal) => {
+    const j = await get(JOB_SUMMARY, signal);
+    if (!j.ok) throw new Error(j.error ?? copy.emptyResponse('/jobs', j.status ?? 0));
+    return j.jobs ?? [];
+  }, (rows) => {
+    setJobsError('');
+    mergeJobs(rows);
+  }, (e) => setJobsError(e?.name === 'AbortError' ? `/jobs · ${copy.statusTimeout}` : String(e?.message ?? e))), [get, copy, mergeJobs]);
+
   const refreshAll = useCallback(async () => {
+    void jobsPoll.refresh(true);
     try {
-      const seq = ++jobsSeq.current;
       const epoch = configEpoch.current;
-      const [j, s, c, pr] = await Promise.all([get(JOB_SUMMARY), get('/install/status'), get('/config'), get('/presets')]);
-      const failure = !j.ok ? j : !s.ok ? s : !c.ok ? c : !pr.ok ? pr : null;
+      const [s, c, pr] = await Promise.all([get('/install/status'), get('/config'), get('/presets')]);
+      const failure = !s.ok ? s : !c.ok ? c : !pr.ok ? pr : null;
       if (failure) setLoadError(String(failure.error ?? copy.emptyResponse('/config', failure.status ?? 0)));
       else setLoadError('');
-      // A slower mount-time snapshot must not overwrite a newer poll.
-      if (j.ok && seq === jobsSeq.current) mergeJobs(j.jobs ?? []);
       if (s.ok && epoch === configEpoch.current) setStatus(s.status);
       if (c.ok && epoch === configEpoch.current) {
         setConfig(c.config);
@@ -737,31 +743,13 @@ function WorkersPanel({ ctx }: { ctx: any }) {
       void get('/providers').then((r) => { if (r.ok) setProviders(Array.isArray(r.providers) ? r.providers : []); }).catch(() => {});
       void get('/update-status').then(setUpdateInfo).catch(() => setUpdateInfo({ ok: false }));
     } catch (e: any) { setLoadError(String(e?.message ?? e)); }
-  }, [get, post, mergeJobs]);
+  }, [get, post, jobsPoll, copy]);
 
   useEffect(() => {
     void refreshAll();
-    const timer = setInterval(() => {
-      const seq = ++jobsSeq.current;
-      void get(JOB_SUMMARY).then((j) => {
-        if (seq !== jobsSeq.current) return;
-        if (j.ok) {
-          if (jobsErrorRef.current) { jobsErrorRef.current = ''; setLoadError(''); }
-          mergeJobs(j.jobs ?? []);
-        } else {
-          const message = String(j.error ?? copy.emptyResponse('/jobs', j.status ?? 0));
-          jobsErrorRef.current = message;
-          setLoadError(message);
-        }
-      }).catch((e) => {
-        if (seq !== jobsSeq.current) return;
-        const message = String(e?.message ?? e);
-        jobsErrorRef.current = message;
-        setLoadError(message);
-      });
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [refreshAll, get, mergeJobs]);
+    const timer = setInterval(() => { void jobsPoll.refresh(); }, 3000);
+    return () => { clearInterval(timer); jobsPoll.cancel(); };
+  }, [refreshAll, jobsPoll]);
 
   useEffect(() => {
     const refresh = () => { if (document.visibilityState === 'visible') void refreshAll(); };
@@ -1296,10 +1284,10 @@ function WorkersPanel({ ctx }: { ctx: any }) {
 
       <JobNotices jobs={jobsLoaded ? jobs : null} enabled={!!config && config.notify_jobs !== false}
         desktop={desktopNotices} copy={copy} />
-      {loadError !== '' && (
+      {(jobsError || loadError) && (
         <div style={{ padding: 10, border: '1px solid rgba(248,81,73,0.35)', borderRadius: 8, fontSize: 12, color: '#f85149' }}>
-          {loadError}
-          <button type="button" style={{ ...S.btn, marginLeft: 8, padding: '2px 8px' }} onClick={() => { setLoadError(''); void refreshAll(); }}>{copy.historyRefresh}</button>
+          {jobsError || loadError}
+          <button type="button" style={{ ...S.btn, marginLeft: 8, padding: '2px 8px' }} onClick={() => { setLoadError(''); setJobsError(''); void refreshAll(); }}>{copy.historyRefresh}</button>
         </div>
       )}
 

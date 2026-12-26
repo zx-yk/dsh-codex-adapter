@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { packageCli, withPublishConfig } from '../scripts/package-cli.mjs';
 import { integrity, verifyInstalledFiles } from '../scripts/release-artifact.mjs';
-import { githubRelease, npmTarball, publishNpm } from '../scripts/release-publish.mjs';
+import { githubRelease, npmTarball, publishNpm, readNpmRelease } from '../scripts/release-publish.mjs';
 
 function temp(t) {
   const root = mkdtempSync(join(tmpdir(), 'dsh release-'));
@@ -140,6 +140,8 @@ test('stage once, reuse the downloaded draft bytes for npm and verify both publi
   await ci.stage({ bytes: ci.existing, expected });
   const pkg = { name: 'test', version: '1.2.3' };
   await publishNpm(pkg, expected, () => { published = ci.existing; }, null, async () => published);
+  await assert.rejects(ci.finish('not-the-hash'), /different bytes/);
+  assert.equal(release.draft, true);
   await ci.finish(expected);
   assert.equal(release.draft, false);
   assert.deepEqual(writes, ['POST', 'POST', 'PATCH']);
@@ -150,4 +152,136 @@ test('stage once, reuse the downloaded draft bytes for npm and verify both publi
   await assert.rejects(ci.stage({ bytes, expected: 'not-the-hash' }), /different bytes/);
   assert.equal(await npmTarball(pkg, async () => new Response(null, { status: 404 })), null);
   await assert.rejects(npmTarball(pkg, async () => new Response(null, { status: 503 })), /HTTP 503/);
+});
+
+const pkg = { name: '@example/test', version: '1.2.3' };
+const archive = Buffer.from('known tarball');
+const expected = integrity(archive);
+
+function registry(...responses) {
+  const waits = [], log = [];
+  let elapsed = 0;
+  const request = async (url, { cache, signal }) => {
+    assert.equal(cache, 'no-store');
+    assert.ok(signal instanceof AbortSignal);
+    const next = responses.length > 1 ? responses.shift() : responses[0];
+    if (typeof next === 'number') return new Response(null, { status: next });
+    if (next === 'metadata') {
+      assert.match(url, /%40example%2Ftest\/1.2.3$/);
+      return Response.json({ dist: { tarball: 'https://example.invalid/archive.tgz' } });
+    }
+    assert.equal(url, 'https://example.invalid/archive.tgz');
+    return new Response(next);
+  };
+  const read = (pkg, preflight = false) => readNpmRelease(pkg, {
+    preflight, request, now: () => elapsed, log: line => log.push(line),
+    sleep(ms) { elapsed += ms; waits.push(ms); },
+  });
+  return { read, waits, log };
+}
+
+test('npm publishes once and shares one backoff across metadata and archive 404s', async () => {
+  const { read, waits, log } = registry(404, 404, 'metadata', 404, 404, 'metadata', archive);
+  const existing = await read(pkg, true);
+  assert.equal(existing, null);
+  assert.deepEqual(waits, []);
+  let uploads = 0;
+  await publishNpm(pkg, expected, () => uploads++, existing, read);
+  assert.equal(uploads, 1);
+  assert.deepEqual(waits, [1000, 2000, 4000]);
+  assert.match(log[0], /metadata.*404/);
+  assert.match(log[1], /tarball.*404/);
+});
+
+test('a missing archive during preflight never authorizes publishing an existing version', async () => {
+  const { read, waits } = registry('metadata', 404, 404, 'metadata', archive);
+  const existing = await read(pkg, true);
+  assert.deepEqual(existing, archive);
+  assert.deepEqual(waits, [1000, 2000]);
+  await publishNpm(pkg, expected, () => assert.fail('duplicate upload'), existing, read);
+});
+
+test('unavailable npm readback stops after ten minutes without another upload', async () => {
+  const { read, waits } = registry(404, 'metadata', 404, 404);
+  let uploads = 0;
+  await assert.rejects(publishNpm(pkg, expected, () => uploads++, null, read), /10 minutes.*--resume/);
+  assert.equal(uploads, 1);
+  assert.equal(waits.reduce((total, ms) => total + ms, 0), 600_000);
+  assert.equal(Math.max(...waits), 30_000);
+});
+
+test('npm authorization failures and different archive bytes stop immediately', async () => {
+  for (const [sequence, error] of [[[401], /HTTP 401/], [['metadata', 403], /HTTP 403/], [['metadata', 'wrong'], /different bytes/]]) {
+    const { read, waits } = registry(...sequence);
+    await assert.rejects(publishNpm(pkg, expected, () => {}, null, read), error);
+    assert.deepEqual(waits, []);
+  }
+});
+
+test('--resume only reads existing archives and finalizes a verified draft', t => {
+  const root = temp(t);
+  mkdirSync(join(root, 'scripts'));
+  for (const file of ['release-local.mjs', 'release-publish.mjs', 'release-artifact.mjs', 'package-cli.mjs']) {
+    copyFileSync(new URL('../scripts/' + file, import.meta.url), join(root, 'scripts', file));
+  }
+  writeFileSync(join(root, 'package.json'), JSON.stringify(pkg));
+  writeFileSync(join(root, 'tested.tgz'), archive);
+  // Run the real argument parser and release flow without a repository,
+  // network, or a package manager. Any attempt to build/upload fails.
+  writeFileSync(join(root, 'offline.mjs'), `
+    import cp from 'node:child_process';
+    import timers from 'node:timers/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const scenario = process.env.SCENARIO;
+    cp.execFileSync = (command, args) => {
+      const query = command + ' ' + args.join(' ');
+      if (query === 'git status --porcelain') return '';
+      if (query === 'git rev-parse HEAD') return 'head';
+      if (query === 'git tag --list v1.2.3') return 'v1.2.3';
+      if (query === 'git rev-parse refs/tags/v1.2.3^{commit}') return scenario === 'wrong-tag' ? 'other' : 'head';
+      throw new Error('unexpected command: ' + query);
+    };
+    let elapsed = 0, requests = 0;
+    Date.now = () => elapsed;
+    timers.setTimeout = async ms => { elapsed += ms; };
+    syncBuiltinESMExports();
+    const release = { draft: true, tag_name: 'v1.2.3', id: 1, assets: [{ id: 2, name: 'example-test-1.2.3.tgz' }] };
+    globalThis.fetch = async (url, { method } = {}) => {
+      if (method === 'PATCH' && url.endsWith('/releases/1')) {
+        console.log('draft made public');
+        return Response.json({ ...release, draft: false });
+      }
+      if (method) throw new Error('unexpected write: ' + method);
+      if (url.includes('/releases?')) return Response.json(scenario === 'missing' ? [] : [release]);
+      if (url.endsWith('/assets/2')) return new Response(scenario === 'wrong-asset' ? 'other' : 'known tarball');
+      if (url.startsWith('https://registry.npmjs.org/')) {
+        if (++requests === 1 || scenario === 'timeout') return new Response(null, { status: 404 });
+        return Response.json({ dist: { tarball: 'https://example.invalid/archive' } });
+      }
+      if (url.endsWith('/archive')) return new Response(scenario === 'wrong-npm' ? 'other' : 'known tarball');
+      throw new Error('unexpected URL: ' + url);
+    };
+  `);
+  const run = (scenario, ...flags) => spawnSync(process.execPath, [
+    '--import', './offline.mjs', 'scripts/release-local.mjs', '--resume', '--tarball', 'tested.tgz', ...flags,
+  ], {
+    cwd: root, encoding: 'utf8', windowsHide: true, timeout: 5000,
+    env: { HOME: root, USERPROFILE: root, GH_TOKEN: 'fixture', GITHUB_REPOSITORY: 'example/test', SCENARIO: scenario },
+  });
+  const npm = run('ok');
+  assert.equal(npm.status, 0, npm.stderr);
+  assert.doesNotMatch(npm.stdout, /draft made public/);
+  const done = run('ok', '--draft');
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stdout, /metadata returned HTTP 404.*npm .* matches.*draft made public.*GitHub Release .* matches/s);
+  for (const [scenario, message] of [
+    ['timeout', /10 minutes/], ['missing', /existing GitHub asset/], ['wrong-tag', /does not point at HEAD/],
+    ['wrong-asset', /different bytes/], ['wrong-npm', /different bytes/],
+  ]) {
+    const failed = run(scenario, '--draft');
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.stderr, message);
+    assert.doesNotMatch(failed.stdout, /draft made public/);
+  }
+  for (const flag of ['--publish', '--tag']) assert.match(run('ok', flag).stderr, /cannot be combined/);
 });

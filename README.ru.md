@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Текущий релиз плагина: <code data-adapter-version>0.2.39</code> &middot; Проверено с DSH <code>0.2.2-rc.1+</code></sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; Текущий релиз плагина: <code data-adapter-version>0.2.40</code> &middot; Проверено с DSH <code>0.2.2-rc.1+</code></sub>
 </p>
 
 <p align="center">

@@ -32,14 +32,16 @@ test('two MCP processes share one Hub job per key and respect the Hub workspace 
   const routes = [];
   const clients = [];
   const runs = [];
+  const inboxCalls = [];
   const dispatched = gate();
   const flushing = gate();
   const flushed = gate();
-  let releaseHost, releaseRoutes, failBeforeStart = true, dropReply = false, posts = 0;
+  let releaseHost, releaseRoutes, failBeforeStart = true, dropReply = false, hideList = false, posts = 0;
   const server = createServer((req, res) => {
     const path = req.url.split('?')[0];
     const route = routes.find((r) => r.kind === 'exact' ? r.path === path : path.startsWith(r.path));
     if (!route) return res.writeHead(404).end();
+    if (hideList && req.method === 'GET' && path.endsWith('/jobs')) return res.destroy();
     if (req.method === 'POST' && path.endsWith('/jobs')) {
       if (!failBeforeStart && ++posts === 10) dispatched.open();
       if (dropReply) res.end = () => res.destroy();
@@ -84,12 +86,17 @@ test('two MCP processes share one Hub job per key and respect the Hub workspace 
       const session = { id: sessionId };
       let started = false;
       const agent = {
-        ctx, session,
+        ctx, session, status: 'idle',
+        inject: message => inboxCalls.push(['inject', message.id]),
+        steer: message => inboxCalls.push(['steer', message.id]),
+        inbox: { prepend: (queue, message) => inboxCalls.push(['prepend', queue, message.id]) },
+        wakeDriver: () => inboxCalls.push(['wake']),
         whenIdle: async () => { if (started) await idle.promise; },
         followup() {
           started = true;
           const emit = events.get('session/event');
-          runs.push({ sessionId, finish() {
+          runs.push({ sessionId, finish(answer) {
+            if (answer) emit(session, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: answer }] } } });
             emit(session, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
             idle.open();
           } });
@@ -103,11 +110,12 @@ test('two MCP processes share one Hub job per key and respect the Hub workspace 
   const { writeGlobalConfig } = await import('../src/install/install.mjs');
   writeGlobalConfig({ mode: 'hub', flash_provider: 'test', flash_model: 'test', default_tier: 'flash' });
   const { apply } = await import('../src/hub/index.mjs');
-  releaseHost = await apply({
+  const mount = () => apply({
     get, agents, sessions: { async flush() { flushing.open(); await flushed.promise; } }, llm: { listProviders: () => [] },
     inject(keys, fn) { releaseRoutes = fn({ webServer }); },
     tools: { register: () => () => {} }, effect: (register) => register(), logger: { info() {}, warn() {} },
   });
+  releaseHost = await mount();
   async function connect() {
     const client = new Client({ name: 'process-' + clients.length, version: '1' });
     clients.push(client);
@@ -151,6 +159,14 @@ test('two MCP processes share one Hub job per key and respect the Hub workspace 
   assert.ok(existsSync(first.worktree.path));
   assert.deepEqual(locks(), [first.id]);
   assert.equal((await b(status)).filter((row) => !row.kind).length, 1);
+  // Exercise both sides of the HTTP boundary. Neither insert may wake the driver.
+  for (const position of ['back', 'front']) {
+    const receipt = await b('dsh_worker_message', {
+      job_id: first.id, mode: 'inject', position, message: 'context', client_message_id: position,
+    });
+    assert.equal(receipt.delivery, 'injected');
+  }
+  assert.deepEqual(inboxCalls, [['inject', 'back'], ['prepend', 'next-step', 'front']]);
   runs[0].finish();
   await flushing.promise;
   // The job reports a terminal status while the Hub is still flushing the
@@ -175,6 +191,11 @@ test('two MCP processes share one Hub job per key and respect the Hub workspace 
   const queued = await b(spawn, { task: 'queued', cwd });
   assert.equal(queued.queued, true);
   assert.equal(queued.waiting_for, active.id);
+  const busy = await b(status, { active_only: true });
+  assert.deepEqual(busy.filter(row => !row.kind).map(row => row.id), [active.id, queued.id]);
+  assert.equal(busy.find(row => row.kind === 'cwd-lock').holder.jobId, active.id);
+  assert.ok(busy.every(row => !('events' in row)));
+  assert.equal((await a(status)).filter(row => !row.kind).length, 3);
   assert.equal(runs.length, 2);
   assert.equal((await a(result, { job_id: queued.id })).queued, true);
   const conflict = await b(spawn, { task: 'immediate', cwd, queue_if_busy: false });
@@ -191,4 +212,38 @@ test('two MCP processes share one Hub job per key and respect the Hub workspace 
   assert.equal((await b(result, { job_id: queued.id, wait_seconds: 3 })).status, 'done');
   assert.deepEqual(locks(), []);
   assert.equal(posts, 13);
+
+  // Both the dispatch response and the subsequent lookup are lost. Finish
+  // the job before restarting the Hub with a fresh registry on the same home.
+  const spec = { task: 'write once', cwd, idempotency_key: 'lost+restart' };
+  dropReply = hideList = true;
+  const unknown = await a(spawn, spec);
+  assert.equal(unknown.kind, 'pending-dispatch');
+  dropReply = hideList = false;
+  const last = (await b(status, { active_only: true }))[0];
+  runs[3].finish('A'.repeat(1700));
+  assert.equal((await b(result, { job_id: last.id, wait_seconds: 3 })).result.length, 1700);
+  releaseRoutes();
+  await releaseHost();
+  routes.length = 0;
+  releaseHost = await mount();
+
+  const receipts = await a(status, { active_only: true });
+  assert.deepEqual(receipts.map(row => row.id), [last.id]);
+  assert.equal(receipts[0].from_history, true);
+  assert.deepEqual(await a(status), []);
+  const fresh = await connect();
+  const archived = await fresh(result, { job_id: last.id });
+  assert.equal(archived.status, 'done');
+  assert.equal(archived.from_history, true);
+  assert.equal(archived.result_truncated, true);
+  assert.equal(archived.result.length, 1501);
+  const again = await fresh(spawn, spec);
+  assert.equal(again.duplicate, true);
+  assert.equal(again.id, last.id);
+  assert.equal((await fresh('dsh_worker_history', { idempotency_key: spec.idempotency_key })).total, 1);
+  assert.equal((await fresh('dsh_run_worker', isolated)).id, first.id);
+  assert.equal(posts, 14);
+  assert.equal(runs.length, 4);
+  assert.equal(checkouts(), 1);
 });

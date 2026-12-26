@@ -82,9 +82,29 @@ test('createWorktree creates a branch + checkout and removeWorktree cleans both'
     // The worktree has its own branch and does not disturb the source tree.
     writeFileSync(join(wt.path, 'a.txt'), 'two\n');
     assert.equal(execFileSync('git', ['show', 'HEAD:a.txt'], { cwd: root, encoding: 'utf8' }).trim(), 'one');
+    // Git's lock is authoritative even when the caller requested force.
+    const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+    git('worktree', 'lock', '--reason', 'unfinished edits', wt.path);
+    assert.throws(() => removeWorktree(wt), /locked|unfinished edits/);
+    assert.ok(existsSync(join(wt.path, 'a.txt')));
+    git('worktree', 'unlock', wt.path);
+    assert.throws(() => removeWorktree({ ...wt, branch: 'dsh/wrong' }), /matching/);
+    assert.throws(() => removeWorktree({ ...wt, path: root }), /matching/);
+    assert.ok(existsSync(join(root, 'a.txt')));
     const removed = removeWorktree(wt);
     assert.equal(removed.removed, true);
     assert.equal(removed.branch_deleted, true);
+    assert.equal(removeWorktree(wt).removed, false);
+    const manual = join(root, 'manual');
+    git('worktree', 'add', '-qb', 'dsh/manual', manual);
+    writeFileSync(join(manual, 'notes.txt'), 'keep this file');
+    assert.throws(() => removeWorktree({ path: manual, repository_root: root }), /matching/);
+    assert.ok(existsSync(join(manual, 'notes.txt')));
+    // A colliding name is not a partial branch owned by the failed add.
+    const name = 'kept-branch';
+    git('branch', 'dsh/' + name);
+    await assert.rejects(createWorktree({ cwd: root, name }), /could not create worktree/);
+    assert.equal(git('branch', '--format=%(refname:short)', '--list', 'dsh/' + name), 'dsh/' + name);
     assert.equal(existsSync(wt.path), false);
     assert.equal(listWorktrees(root).some((w) => w.branch === wt.branch), false);
   } finally {
@@ -96,6 +116,8 @@ test('createWorktree refuses a directory that is not a git checkout', async () =
   const dir = mkdtempSync(join(tmpdir(), 'dsh-wt-nogit-'));
   try {
     assert.equal(repoRootOf(dir), null);
+    assert.throws(() => removeWorktree({ path: dir }), /matching/);
+    assert.ok(existsSync(dir));
     await assert.rejects(createWorktree({ cwd: dir }), /needs a git checkout/);
   } finally {
     try { rmSync(dir, { recursive: true, force: true }); } catch {}

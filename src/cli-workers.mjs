@@ -389,7 +389,7 @@ function settle(job, { status, error, stopReason }) {
 // spawnImpl / killGroupImpl are test seams: production always passes the real
 // spawn/killGroup defaults, so the settlement regression suite can drive a
 // deterministic fake child without a CLI, network or real process signals.
-export async function startCliJob({ worker, task, cwd, timeoutMs = DEFAULT_TIMEOUT_MS, source = 'api', effort, origin = null, allowConcurrentCwd = false, spawnImpl = spawn, killGroupImpl = killGroup }) {
+export async function startCliJob({ worker, task, cwd, timeoutMs = DEFAULT_TIMEOUT_MS, source = 'api', effort, origin = null, allowConcurrentCwd = false, idempotencyKey, spawnImpl = spawn, killGroupImpl = killGroup }) {
   const profile = typeof worker === 'string' ? resolveProfile(worker) : worker;
   const workspace = resolve(cwd ?? process.cwd());
   const args = buildArgs(profile, task, timeoutMs, effort);
@@ -412,7 +412,7 @@ export async function startCliJob({ worker, task, cwd, timeoutMs = DEFAULT_TIMEO
     tier: profile.name, // display: profile name rides the tier column
     model: profile.model ?? '(cli default)',
     effort: (effort && profile.effortMap?.[effort]) ?? profile.effort ?? null,
-    task, source, cwd: workspace,
+    task, source, cwd: workspace, idempotencyKey,
     status: 'running', turn: 0, step: 0, currentTool: null, toolCalls: 0,
     tokens: { input: 0, output: 0, reasoning: 0 },
     startedAt, endedAt: null,

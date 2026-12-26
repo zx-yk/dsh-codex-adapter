@@ -12,6 +12,12 @@ const SHARD_DIR = join(CONFIG_DIR, 'status.d');
 export const SHARD_FRESH_MS = 30 * 60 * 1000;
 export const SHARD_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
+/** Rows that still need work, an answer or a workspace handoff. */
+export function activeJob(job) {
+  return job.status === 'running' || job.status === 'needs_input' || job.queued === true
+    || job.disposing === true || job.workspaceHeld === true;
+}
+
 /** A shard is fresh only when its timestamp parses and is inside the window. */
 export function shardFresh(updatedAt, now = Date.now()) {
   const t = Date.parse(updatedAt);

@@ -146,6 +146,7 @@ export function createScheduleStore({ file, now = () => new Date().toISOString()
         lastJobId: existing?.lastJobId ?? null,
         lastStatus: existing?.lastStatus ?? null,
         runs: rearmOnce ? 0 : (existing?.runs ?? 0),
+        ...(!timingChanged && existing?.pending ? { pending: existing.pending } : {}),
       };
       if (!existing && state.schedules.length >= maxSchedules) {
         throw new Error(`schedule limit reached (${maxSchedules})`);
@@ -208,25 +209,41 @@ export function createScheduleStore({ file, now = () => new Date().toISOString()
         }
         const firedKind = s.kind;
         const firedTiming = firedKind === 'once' ? s.at : Number(s.interval_seconds);
-        const stamp = now();
+        // Persist the occurrence before dispatch. A recorded job already
+        // consumed this trigger, even if the hub stopped before updating runs.
+        const pending = s.pending ??= { key: 'schedule-' + randomBytes(16).toString('hex') };
+        const stamp = pending.stamp ?? now();
         let status = 'dispatched';
-        let jobId = null;
-        try {
-          const job = await dispatch({
-            task: s.task,
-            cwd: s.cwd ?? undefined,
-            tier: s.tier,
-            effort: s.effort ?? undefined,
-            role: s.role ?? undefined,
-            budget: s.budget ?? undefined,
-            source: 'schedule',
-            scheduleId: s.id,
-          });
-          jobId = job?.id ?? null;
-        } catch (err) {
-          status = 'failed: ' + errorText(err);
+        let jobId = pending.jobId ?? null;
+        if (!jobId) {
+          persist();
+          try {
+            const job = await dispatch({
+              idempotency_key: pending.key,
+              task: s.task,
+              cwd: s.cwd ?? undefined,
+              tier: s.tier,
+              effort: s.effort ?? undefined,
+              role: s.role ?? undefined,
+              budget: s.budget ?? undefined,
+              source: 'schedule',
+              scheduleId: s.id,
+            }, registered => {
+              pending.jobId = registered.id;
+              pending.stamp = stamp;
+              persist();
+              jobId = registered.id;
+            });
+            jobId ??= job?.id ?? null;
+            if (!jobId) throw new Error('dispatch returned no job id');
+          } catch (err) {
+            if (!jobId) status = 'failed: ' + errorText(err);
+          }
         }
         if (!state.schedules.includes(s)) continue;
+        // An unacknowledged one-shot retries the same trigger, not a new one.
+        if (jobId || firedKind === 'interval') delete s.pending;
+        else if (s.pending) s.pending = { key: pending.key };
         s.lastRunAt = stamp;
         s.lastJobId = jobId;
         s.lastStatus = status;
@@ -252,9 +269,9 @@ export function createScheduleStore({ file, now = () => new Date().toISOString()
             s.nextRunAt = s.at ?? null;
           }
         }
+        persist();
         dispatched.push(clone(s));
       }
-      if (dispatched.length > 0) persist();
       return dispatched;
   }
 }

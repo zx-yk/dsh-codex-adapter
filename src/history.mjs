@@ -35,6 +35,7 @@ const clip = (value, max) => {
 /** The durable subset of a job, with long text clipped. */
 export function historyRecord(job) {
   const messageLog = job.messageLog ?? job.message_log;
+  const result = asText(job.result);
   return {
     id: job.id,
     sessionId: job.sessionId ?? null,
@@ -55,7 +56,8 @@ export function historyRecord(job) {
     backend: asText(job.backend),
     profile: asText(job.profile),
     task: clip(job.task, 400),
-    result: clip(job.result, 1500),
+    result: clip(result, 1500),
+    ...(result?.length > 1500 ? { result_truncated: true } : {}),
     error: clip(job.error, 400),
     startedAt: job.startedAt ?? null,
     endedAt: job.endedAt ?? null,
@@ -98,8 +100,24 @@ function historyIndex() {
     try { rec = JSON.parse(line); } catch { continue; }
     if (rec?.id && !synthetic(rec)) jobs.set(rec.id, normalizeTextColumns(rec));
   }
-  index = { jobs, size: stat?.size, mtimeMs: stat?.mtimeMs, ino: stat?.ino, count: rows.length };
+  const byKey = new Map();
+  for (const record of jobs.values()) if (record.idempotency_key) byKey.set(record.idempotency_key, record.id);
+  index = { jobs, byKey, size: stat?.size, mtimeMs: stat?.mtimeMs, ino: stat?.ino, count: rows.length };
   return index;
+}
+
+/** Lookup is bounded by the same retention policy as history.jsonl. */
+export function readHistoryByKey(key) {
+  if (!key) return null;
+  const { jobs, byKey } = historyIndex();
+  return structuredClone(jobs.get(byKey.get(key)) ?? null);
+}
+
+/** Mark archived answers explicitly. Older records only signalled clipping with an ellipsis. */
+export function archivedJob(record) {
+  if (!record) return null;
+  const clipped = record.result_truncated ?? (record.result?.length === 1501 && record.result.endsWith('…'));
+  return { ...record, from_history: true, result_truncated: clipped };
 }
 
 export function readHistoryIds() {
@@ -145,7 +163,9 @@ export function appendHistory(job) {
     const line = JSON.stringify(historyRecord(job)) + '\n';
     appendFileSync(FILE, line);
     const { size, mtimeMs, ino } = statSync(FILE);
-    current.jobs.set(job.id, JSON.parse(line));
+    const record = JSON.parse(line);
+    current.jobs.set(job.id, record);
+    if (record.idempotency_key) current.byKey.set(record.idempotency_key, record.id);
     Object.assign(current, { size, mtimeMs, ino, count: current.count + 1 });
     if (size > MAX_BYTES || current.count > MAX_RECORDS) rewriteHistory(current.jobs);
   });
@@ -179,6 +199,16 @@ function projectName(record) {
   return record.project?.title || record.project?.path || record.cwd || 'unknown';
 }
 
+function projectPath(record) {
+  return record.project?.path || (record.singleProject ? null : record.cwd) || null;
+}
+
+// A single project can own several checkout directories. Older rows may
+// only have a workspace path or a shared project name.
+function projectId(record) {
+  return String(record.project?.id || projectPath(record) || projectName(record));
+}
+
 function localDay(time) {
   if (!Number.isFinite(time)) return 'unknown';
   const date = new Date(time);
@@ -186,7 +216,7 @@ function localDay(time) {
 }
 
 /** Filter the full dataset once, then derive the page and its aggregates. */
-export function readHistory({ limit = 100, offset = 0, tier, status, source, q, project, model, from, to, sessionId, includeStats = false } = {}) {
+export function readHistory({ limit = 100, offset = 0, tier, status, source, q, project, project_id, model, from, to, sessionId, idempotency_key, includeStats = false } = {}) {
   const query = q?.trim().toLowerCase();
   const start = Date.parse(from);
   const end = Date.parse(to);
@@ -196,8 +226,10 @@ export function readHistory({ limit = 100, offset = 0, tier, status, source, q, 
     if (status && rec.status !== status) continue;
     if (source && rec.source !== source) continue;
     if (project && projectName(rec) !== project) continue;
+    if (project_id && projectId(rec) !== project_id) continue;
     if (model && (rec.model || 'unknown') !== model) continue;
     if (sessionId && rec.sessionId !== sessionId) continue;
+    if (idempotency_key && rec.idempotency_key !== idempotency_key) continue;
     if (from && !(Date.parse(rec.startedAt) >= start)) continue;
     if (to && !(Date.parse(rec.startedAt) < end)) continue;
     if (query && ![rec.title, rec.id, rec.sessionId, rec.task, rec.cwd, projectName(rec), rec.model]
@@ -218,11 +250,16 @@ export function historyStats(filter = {}) {
   return readHistory({ ...filter, limit: 1, includeStats: true }).stats;
 }
 
-function addGroup(groups, key, rec) {
-  let group = groups.get(key);
+function addGroup(groups, key, rec, project_id) {
+  const id = project_id ?? key;
+  let group = groups.get(id);
   if (!group) {
     group = { key, total: 0, done: 0, failed: 0, tokens: { input: 0, output: 0, reasoning: 0 } };
-    groups.set(key, group);
+    if (project_id) {
+      group.project_id = project_id;
+      group.project_path = projectPath(rec);
+    }
+    groups.set(id, group);
   }
   group.total++;
   if (rec.status === 'done') group.done++;
@@ -245,7 +282,7 @@ function aggregate(records) {
     const start = Date.parse(rec.startedAt ?? '');
     const end = Date.parse(rec.endedAt ?? '');
     if (Number.isFinite(start) && Number.isFinite(end) && end >= start) { durationMs += end - start; timed += 1; }
-    addGroup(byProject, projectName(rec), rec);
+    addGroup(byProject, projectName(rec), rec, projectId(rec));
     addGroup(byModel, rec.model || 'unknown', rec);
     addGroup(byDay, localDay(start), rec);
     const tier = rec.tier ?? 'unknown';

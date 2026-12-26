@@ -252,19 +252,38 @@ export function createWorkflowStore({ file, now = () => new Date().toISOString()
     return { template: clone(template), order, steps };
   }
 
+  function recordJob(step, job) {
+    if (!job?.id) throw new Error('dispatch returned no job id');
+    const previous = step.worktree;
+    step.jobId = job.id;
+    if (job.worktree) step.worktree = job.worktree;
+    try { persist(); }
+    catch (err) {
+      // Registration aborts if the journal cannot be written.
+      delete step.jobId;
+      step.worktree = previous;
+      throw err;
+    }
+  }
+
   function dispatchStep(run, step, def) {
-    step.status = 'running';
-    step.attempts += 1;
-    step.startedAt = stamp();
-    persist();
+    // A restart before registration replays the same attempt with the same key.
+    if (step.status !== 'running') {
+      step.status = 'running';
+      step.attempts += 1;
+      step.startedAt = stamp();
+      step.dispatchKey ??= 'workflow-' + randomBytes(16).toString('hex');
+      persist();
+    }
     return dispatch({
       ...def,
+      idempotency_key: step.dispatchKey,
       task: renderArgs(def.task, run.args),
       ...(def.cwd !== undefined ? { cwd: renderArgs(def.cwd, run.args) } : {}),
       runId: run.id,
       stepId: step.id,
       templateId: run.templateId,
-    }, step.worktree);
+    }, step.worktree, job => recordJob(step, job));
   }
 
   // HTTP callers can follow a long run by id while its executor continues in the hub.
@@ -310,21 +329,23 @@ export function createWorkflowStore({ file, now = () => new Date().toISOString()
           continue;
         }
 
-        if (step.status !== 'running') {
+        if (step.status !== 'running' || (!step.jobId && step.dispatchKey)) {
           try {
             const job = await dispatchStep(run, step, def);
-            if (!job?.id) throw new Error('dispatch returned no job id');
-            step.jobId = job.id;
-            if (job.worktree) step.worktree = job.worktree;
+            // New jobs are journaled before the agent starts. A deduplicated
+            // result or a custom dispatcher may only return the existing job.
+            if (!step.jobId) recordJob(step, job);
           } catch (err) {
             if (active.cancelled) break;
-            step.status = 'failed';
-            step.error = errorText(err);
-            step.endedAt = stamp();
-            persist();
-            continue;
+            // A lost response after registration still has a worker to wait for.
+            if (!step.jobId) {
+              step.status = 'failed';
+              step.error = errorText(err);
+              step.endedAt = stamp();
+              persist();
+              continue;
+            }
           }
-          persist();
           if (active.cancelled) {
             // A cancellation during dispatch could not see the new id yet.
             await cancelQuietly(step.jobId);
@@ -449,6 +470,7 @@ export function createWorkflowStore({ file, now = () => new Date().toISOString()
         }
       } else if (step.status === 'running') continue;
       step.status = 'pending';
+      if (step.jobId) delete step.dispatchKey;
       delete step.jobId; delete step.jobStatus; delete step.startedAt; delete step.endedAt; delete step.result; delete step.error;
     }
     run.status = 'running';

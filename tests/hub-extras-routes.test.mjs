@@ -92,6 +92,8 @@ test('workflow templates: save, list, plan, run with approval gate', async () =>
   assert.equal(approved.body.run.status, 'done');
   assert.equal(h.spawned.length, 2);
   assert.equal(h.spawned[0].task, 'first world');
+  assert.ok(h.spawned[0].idempotency_key);
+  assert.notEqual(h.spawned[0].idempotency_key, h.spawned[1].idempotency_key);
   assert.equal(h.spawned[0].manage_lock, true);
   assert.equal(h.spawned[0].queue_if_busy, true);
   const runs = await h.call('GET', '/workflows/runs');
@@ -140,6 +142,7 @@ test('schedules: save, list, toggle, delete and manual tick dispatch', async () 
   assert.equal(ticked.status, 200);
   assert.equal(ticked.body.dispatched.length, 1);
   assert.equal(h.spawned[0].source, 'schedule');
+  assert.ok(h.spawned[0].idempotency_key);
   assert.equal(h.spawned[0].manage_lock, true);
   assert.equal(h.spawned[0].queue_if_busy, false);
   const removed = await h.call('DELETE', `/schedules/${id}`);

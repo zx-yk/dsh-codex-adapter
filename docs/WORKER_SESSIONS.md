@@ -103,15 +103,32 @@ so existing behaviour is unchanged.
 Both dispatch tools accept `idempotency_key`. A retry carrying the same key
 returns the original job (`duplicate: true`) instead of starting a second
 writer in the workspace. Reuse a key only for the same logical request.
-The Hub keeps this mapping for jobs in its live registry.
+The Hub checks its live jobs and retained terminal history. A completed
+job can therefore be found after a restart. The history holds up to 2,000
+records and 8 MiB. A request whose history has expired can run again.
+Running jobs and queues themselves do not survive a process restart.
 
-If a reply is lost, the MCP checks the job list using this key. An unresolved
+If a reply is lost, the MCP checks the job list and saved history using this key. An unresolved
 request appears in `dsh_worker_status` as `kind: "pending-dispatch"` with
 `status: "unknown"`. Keep the same MCP process open and check status again
 after reconnecting. The adapter preserves the worktree. Only after verifying
 that no job started, pass the key as `release_pending` to `dsh_worker_status`
 to clear the pending entry. This does not delete the worktree. An older Hub
 may lack the request identifier needed to reconcile a continuation.
+
+## Checking progress and history
+
+- For one job, use `dsh_worker_result` with its `job_id` and `wait_seconds: 0`.
+  A saved answer has `from_history: true`. Check `result_truncated` before
+  relying on long answers. A saved cancellation can precede the release of
+  its workspace.
+- `dsh_worker_status({active_only: true})` lists running, queued, stopping
+  and waiting-for-input jobs without the event logs. It also returns
+  workspace locks, pending requests and newly recovered receipts. Omit
+  the option for the full list, or use `dsh_worker_log` for one job's events.
+- `dsh_worker_history` accepts an exact `idempotency_key` and a `project_id`
+  from `stats.byProject`. The `project` filter still matches a display name.
+  The same shared project can contain tasks that ran in different directories.
 
 ## Workspace queue
 
@@ -133,15 +150,32 @@ Start, approve and resume return a snapshot after a short wait. Poll
 `dsh_workflow_status` with the original `run_id` while the run is active.
 For an interrupted run, resume checks the live registry and history before
 acting on its original job id. An unresolved step stays interrupted.
+A workflow records an attempt key before dispatch and its job ID before
+the worker starts. If registration was interrupted, resume reuses that
+key. If a registered job has no verifiable outcome, the step stays
+interrupted. A one-shot schedule records its trigger separately, so an
+interruption during the next schedule cannot re-arm a completed one.
+
 An isolated step reports the branch and checkout in its `worktree` field.
-A retry can reuse that checkout, including edits from a failed attempt.
+A retry follows the original branch after a move. An ambiguous or missing
+checkout stops the retry and preserves the previous edits.
 
 ## Roles and isolation
 
 - `role: "reviewer"` runs the worker read-only using the host mechanisms: a durable `sandbox/mode` event pins the session to `read-only`, and the write tools (`write`, `edit`, `apply_patch`, `str_replace_editor`) are removed from the model's tool list. The default role is `developer`. The job view carries `role`. Reviewer is enforced in **hub mode only**; the standalone runtime and external CLI profiles have no host sandbox, so they refuse `role: "reviewer"` instead of silently running a writer.
 - `allow_concurrent_cwd: true` is read-only fan-out and **requires** `role: "reviewer"`. A concurrent developer is refused (both in the MCP server and in the hub registry), because two writers in one tree corrupt it.
 - `isolation: "worktree"` (hub and standalone) creates a fresh git worktree + branch for the dispatch and runs the worker there instead of in the shared checkout. The result carries `worktree: { path, branch, base_commit, repository_root }`. The worktree is left in place: merge the branch or remove it with `dsh_worker_worktree` (`action: "remove"`). Requires a git checkout with at least one commit. External CLI workers (`worker=...`) refuse `isolation: "worktree"`; a confirmed rejection removes the unused checkout. Escalation reuses the checkout.
-- `dsh_worker_worktree` lists the worktrees of a repository (`action: "list"`) or removes one (`action: "remove"`).
+- `dsh_worker_worktree` lists the worktrees of a repository (`action: "list"`) or removes one (`action: "remove"`). Use the returned `repository_root`, `branch` and `path` for a moved checkout. Git locks are respected. If the checkout was removed but branch deletion failed, the reply includes `branch_error`.
+
+## Checkpoint scope
+
+A subdirectory checkpoint restores only that directory. If HEAD has moved,
+`force: true` applies the saved files there while preserving HEAD and the
+index outside the directory. For a repository-root checkpoint, force also
+moves the branch back to the recorded commit. Existing untracked files
+retain their current contents, including files later staged or committed.
+A checkpoint captures tracked contents without preserving the original
+staged/unstaged split.
 
 ## Sidebar projects
 

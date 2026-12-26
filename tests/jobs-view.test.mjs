@@ -33,6 +33,64 @@ test('queued jobs follow the holder in queue order and never look stalled or cla
   assert.equal(statusInfoOf({ status: 'failed', stopReason: 'timeout' }, { statusTimeout: 'timeout' }).label, 'timeout');
 });
 
+test('3.5s job snapshots survive 3s refresh ticks and notify once', loadOpts, async (t) => {
+  const { createJobPoll, jobNoticeChanges } = await view();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const updates = [], notices = [], errors = [];
+  let previous = null, requests = 0;
+  const poll = createJobPoll(() => {
+    const status = ++requests === 1 ? 'running' : 'done';
+    return new Promise(resolve => setTimeout(() => resolve([{ id: 'one', status }]), 3500));
+  }, jobs => {
+    const diff = jobNoticeChanges(previous, jobs, 0);
+    previous = diff.statuses;
+    updates.push(jobs[0].status);
+    notices.push(...diff.changed.map(job => job.status));
+  }, error => errors.push(error));
+  for (let i = 0; i < 3; i++) {
+    const response = poll.refresh();
+    t.mock.timers.tick(3000);
+    await poll.refresh();
+    t.mock.timers.tick(500);
+    await response;
+    t.mock.timers.tick(2500);
+  }
+  assert.equal(requests, 3);
+  assert.deepEqual(updates, ['running', 'done', 'done']);
+  assert.deepEqual(notices, ['done']);
+  assert.deepEqual(errors, []);
+});
+
+test('manual refresh supersedes late replies, cancellation ignores late errors, and a timeout releases the next poll', loadOpts, async (t) => {
+  const { createJobPoll } = await view();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const requests = [], updates = [], errors = [];
+  const poll = createJobPoll(signal => new Promise((resolve, reject) => {
+    requests.push({ signal, resolve, reject });
+  }), jobs => updates.push(jobs), error => errors.push(error.name));
+  const slow = poll.refresh();
+  const fresh = poll.refresh(true);
+  assert.ok(requests[0].signal.aborted);
+  requests[1].resolve(['done']);
+  await fresh;
+  requests[0].resolve(['running']);
+  await slow;
+  const stopped = poll.refresh();
+  poll.cancel();
+  requests[2].reject(new Error('no longer relevant'));
+  await stopped;
+  const hung = poll.refresh();
+  const { signal, reject } = requests[3];
+  signal.addEventListener('abort', () => reject(signal.reason));
+  t.mock.timers.tick(30000);
+  await hung;
+  const recovered = poll.refresh();
+  requests[4].resolve(['recovered']);
+  await recovered;
+  assert.deepEqual(updates, [['done'], ['recovered']]);
+  assert.deepEqual(errors, ['AbortError']);
+});
+
 test('alerts suppress old snapshots but include short jobs and new status transitions exactly once', loadOpts, async () => {
   const { jobNoticeChanges } = await view();
   const old = { id: 'old', status: 'done', startedAt: new Date(0).toISOString() };

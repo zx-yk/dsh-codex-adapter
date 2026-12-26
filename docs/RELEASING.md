@@ -36,7 +36,17 @@ git push origin main
 node scripts/release-local.mjs --draft --tag --publish --tarball dist/zoraxylia-dsh-codex-adapter-X.Y.Z.tgz
 ```
 
-The command stages the verified archive in a GitHub draft, pushes the matching tag, publishes those bytes to npm, downloads the package for comparison, then makes the draft public and checks the public asset. If the command stops midway, rerun it with the same archive and commit. A matching release or package is reused. A different digest for the same version stops the release.
+The command stages the verified archive in a GitHub draft, pushes the matching tag, publishes those bytes to npm, downloads the package for comparison, then makes the draft public and checks the public asset. The command waits up to ten minutes for both the npm version and the tarball when the registry returns 404. A different digest for the same version stops the release.
+
+## Resume after an accepted upload
+
+If npm accepted the upload and the readback was interrupted, stay on the tagged commit and reuse the exact tested archive.
+
+```bash
+node scripts/release-local.mjs --resume --draft --tarball dist/zoraxylia-dsh-codex-adapter-X.Y.Z.tgz
+```
+
+Resume compares the existing GitHub attachment and the npm download with the local file before making the draft public. It skips rebuilding, tagging and uploading. Omit `--draft` to check npm alone. If the original run stopped before the npm upload, rerun the normal publish command with the same archive. A matching release or package is reused.
 
 ## Publish through Actions
 

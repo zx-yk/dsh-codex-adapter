@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -124,6 +124,58 @@ test('reloading a running or legacy failed journal checks history before dispatc
   assert.equal(calls.length, 1);
 });
 
+test('resume before registration reuses the attempt key and journals the worker before it starts', async t => {
+  const { start, hub, file, cwd, calls } = fixture(t);
+  const before = join(cwd, 'before.json'), registered = join(cwd, 'registered.json');
+  let loads = 0;
+  hub.ctx.get = name => name === 'loader' ? { async await() {
+    if (++loads !== 2) return;
+    copyFileSync(file, before);
+    throw new Error('simulated stop in loader');
+  } } : undefined;
+  const initial = await start({}, [{ id: 'b', cwd, task: 'next', depends_on: ['a'] }]);
+  assert.equal(initial.status, 'failed');
+  const prior = JSON.parse(readFileSync(before, 'utf8')).runs[0];
+  assert.ok(prior.steps[1].dispatchKey);
+  assert.equal(prior.steps[1].jobId, undefined);
+  const create = hub.ctx.agents.create;
+  hub.ctx.agents.create = async spec => {
+    copyFileSync(before, registered);
+    return create(spec);
+  };
+  const resumed = await buildWorkflowStore(hub, { file: before }).resumeRun(prior.id);
+  assert.equal(resumed.status, 'done', resumed.steps[1].error);
+  assert.deepEqual(resumed.steps.map(step => step.attempts), [1, 1]);
+  const step = resumed.steps[1];
+  assert.equal(hub.jobs.get(step.jobId).idempotencyKey, prior.steps[1].dispatchKey);
+  assert.equal(JSON.parse(readFileSync(registered, 'utf8')).runs[0].steps[1].jobId, step.jobId);
+  assert.equal(calls.length, 2);
+
+  // A known registration with no live worker or history is uncertain. Do not start another.
+  const finished = hub.jobs.get(step.jobId);
+  hub.jobs.delete(step.jobId);
+  const missing = await buildWorkflowStore(hub, { file: registered }).resumeRun(prior.id);
+  assert.equal(missing.status, 'interrupted');
+  assert.equal(calls.length, 2);
+
+  // An older snapshot with only the key still finds the completed worker in history.
+  appendHistory({ ...finished, result: 'already finished' });
+  const journal = JSON.parse(readFileSync(before, 'utf8'));
+  journal.runs = [prior];
+  writeFileSync(before, JSON.stringify(journal));
+  const recovered = await buildWorkflowStore(hub, { file: before }).resumeRun(prior.id);
+  assert.equal(recovered.steps[1].jobId, step.jobId);
+  assert.equal(recovered.steps[1].result, 'already finished');
+  assert.equal(calls.length, 2);
+
+  // An old journal without either identifier is also ambiguous.
+  delete prior.steps[1].dispatchKey;
+  writeFileSync(before, JSON.stringify(journal));
+  const legacy = await buildWorkflowStore(hub, { file: before }).resumeRun(prior.id);
+  assert.equal(legacy.status, 'interrupted');
+  assert.equal(calls.length, 2);
+});
+
 test('cancelling a workflow stops the registry worker and skips later steps', async t => {
   const started = gate(), release = gate();
   const { start, store, hub, calls, cwd } = fixture(t, () => { started.open(); return release.promise; });
@@ -143,6 +195,38 @@ test('cancelling a workflow stops the registry worker and skips later steps', as
 function git(cwd, ...args) {
   return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
 }
+
+test('retry follows a moved worktree by branch and refuses to replace a missing checkout', async t => {
+  const { start, store, cwd, calls } = fixture(t, (dir, attempt) => {
+    if (attempt === 1) {
+      writeFileSync(join(dir, 'tracked'), 'unfinished edit');
+      throw new Error('stopped');
+    }
+    assert.equal(readFileSync(join(dir, 'tracked'), 'utf8'), 'unfinished edit');
+  });
+  git(cwd, 'init', '-q');
+  writeFileSync(join(cwd, 'tracked'), 'original');
+  git(cwd, 'add', 'tracked');
+  git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'base');
+  const failed = await start({ isolation: 'worktree' });
+  const tree = failed.steps[0].worktree;
+  const moved = join(home, 'relocated checkout');
+  git(cwd, 'worktree', 'move', tree.path, moved);
+  git(moved, 'branch', '-m', 'other');
+  const missing = await store.resumeRun(failed.id);
+  assert.equal(missing.status, 'failed');
+  assert.match(missing.steps[0].error, /worktree/);
+  assert.equal(calls.length, 1);
+
+  git(moved, 'branch', '-m', tree.branch);
+  const result = await store.resumeRun(failed.id);
+  assert.equal(result.status, 'done', result.steps[0].error);
+  assert.equal(result.steps[0].worktree.path, moved);
+  assert.equal(result.steps[0].worktree.branch, tree.branch);
+  assert.deepEqual(calls, [tree.path, moved]);
+  assert.equal(listWorktrees(cwd).length, 2);
+  assert.equal(readFileSync(join(cwd, 'tracked'), 'utf8'), 'original');
+});
 
 test('an isolated step writes on its own branch, reuses it on retry and cleans a rejected checkout', async t => {
   const { start, store, cwd, calls, hub } = fixture(t, (dir, attempt) => {

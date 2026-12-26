@@ -1,6 +1,6 @@
 {
   "name": "dsh-adapter",
-  "version": "0.2.39",
+  "version": "0.2.40",
   "description": "把任务分派给 DeepSeek Harness（DSH）代理，作为原生子代理运行并实时显示进度",
   "author": {
     "name": "zx-yk"

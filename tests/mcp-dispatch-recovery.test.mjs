@@ -20,7 +20,7 @@ async function fixture(t, { managed = false, worktrees = false } = {}) {
     HOME: home, USERPROFILE: home, LOCALAPPDATA: home, TMP: home, TEMP: home, CLAUDECODE: '1',
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, 'gitconfig'), DSH_ADAPTER_LOCK_DIR: join(home, 'locks'),
   };
-  const state = { jobs: [], posts: [], cwd };
+  const state = { jobs: [], posts: [], cwd, home };
   const server = createServer(async (req, res) => {
     const path = req.url.split('?')[0].replace('/_dsh/dsh-adapter', '');
     const send = (body, status = 200) => { res.writeHead(status); res.end(JSON.stringify(body)); };
@@ -35,6 +35,7 @@ async function fixture(t, { managed = false, worktrees = false } = {}) {
       state.posts.push(spec);
       return state.post(spec, res, send);
     }
+    if (path === '/jobs' && state.listDown) return res.destroy();
     if (path === '/jobs') return send({ jobs: state.jobs });
     const job = state.jobs.find((j) => path === '/jobs/' + j.id);
     if (job && state.losePoll) return res.destroy();
@@ -101,6 +102,35 @@ test('empty list cannot clear an uncertain reservation, explicit release keeps t
   assert.equal(rows.find((r) => r.kind === 'pending-dispatch').status, 'released');
   assert.deepEqual(await s.locks(), []);
   assert.ok(existsSync(unknown.worktree.path));
+});
+
+test('an archived cancellation resolves the receipt but is not proof that the live lock is free', async t => {
+  const s = await fixture(t);
+  s.post = (_, res) => res.destroy();
+  s.listDown = true;
+  const pending = await s.call('dsh_spawn_worker', { task: 'write', cwd: s.cwd });
+  const record = { id: 'hub-stopping', status: 'cancelled', idempotency_key: pending.idempotency_key, cwd: s.cwd };
+  const dir = join(s.home, '.config', 'dsh-adapter');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'history.jsonl'), JSON.stringify(record) + '\n');
+  const status = () => s.call('dsh_worker_status', { active_only: true });
+  const recovered = await status();
+  assert.ok(recovered.some(j => j.id === record.id && j.from_history));
+  assert.equal(recovered.find(j => j.kind === 'cwd-lock').holder.jobId, record.id);
+  s.listDown = false;
+  s.jobs.push({ ...record, disposing: true, workspaceHeld: true });
+  assert.ok((await status()).some(j => j.kind === 'cwd-lock'));
+  s.jobs[0] = record;
+  assert.deepEqual(await status(), []);
+});
+
+test('active_only keeps unanswered requests from an old Hub and omits events', async t => {
+  const s = await fixture(t);
+  s.jobs.push({ id: 'hub-ok', status: 'done' },
+    { id: 'hub-question', status: 'needs_input', questions: ['file?'], events: [{ kind: 'step' }] });
+  const rows = await s.call('dsh_worker_status', { active_only: true });
+  assert.deepEqual(rows, [{ id: 'hub-question', status: 'needs_input', questions: ['file?'] }]);
+  assert.equal((await s.call('dsh_worker_status'))[1].events.length, 1);
 });
 
 test('status binds a late accepted job before considering a manual release', async (t) => {

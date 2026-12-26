@@ -76,6 +76,7 @@ export function publishStatus() {
   pruneSettledJobs();
   shard.publish([...jobs.values()].map((j) => ({
     id: j.id, tier: j.tier, model: j.model, provider: j.provider, effort: j.effort, status: j.status, source: j.source,
+    ...(j.idempotencyKey && { idempotency_key: j.idempotencyKey }),
     task: clipTask(j.task), cwd: j.cwd, turn: j.turn, step: j.step, toolCalls: j.toolCalls,
     currentTool: j.currentTool, tokens: j.tokens, error: j.error, stopReason: j.stopReason,
     backend: backendOf(j), profile: profileOf(j), mode: modeOf(j),
@@ -96,6 +97,7 @@ export function publishStatus() {
 export function jobView(j, { withResult = false } = {}) {
   const v = {
     id: j.id, tier: j.tier, model: j.model, provider: j.provider, effort: j.effort, status: j.status, source: j.source,
+    ...(j.idempotencyKey && { idempotency_key: j.idempotencyKey }),
     task: clipTask(j.task), turn: j.turn, step: j.step, currentTool: j.currentTool,
     tokens: j.tokens, toolCalls: j.toolCalls,
     backend: backendOf(j), profile: profileOf(j), mode: modeOf(j),
@@ -157,7 +159,7 @@ export function registerJob(job) {
   return job;
 }
 
-export async function startJob({ task, tier = 'flash', effort = 'max', cwd, maxTokens = 49_152, timeoutMs = 1_800_000, source = 'api', origin = null, allowConcurrentCwd = false, provider, model, budget }) {
+export async function startJob({ task, tier = 'flash', effort = 'max', cwd, maxTokens = 49_152, timeoutMs = 1_800_000, source = 'api', origin = null, allowConcurrentCwd = false, provider, model, budget, idempotencyKey, worktree }) {
   const tierInfo = TIERS[tier];
   if (!tierInfo) throw new Error(`unknown tier "${tier}" (expected: ${Object.keys(TIERS).join(', ')})`);
   // The caller (the MCP server, which owns session-level config) may bind this
@@ -181,7 +183,7 @@ export async function startJob({ task, tier = 'flash', effort = 'max', cwd, maxT
   }
 
   const job = {
-    id, tier, model: dispatchModel, provider: dispatchProvider, effort, task, source, cwd: workspace, mode: 'standalone',
+    id, tier, model: dispatchModel, provider: dispatchProvider, effort, task, source, cwd: workspace, mode: 'standalone', idempotencyKey, worktree,
     status: 'running', turn: 0, step: 0, currentTool: null, toolCalls: 0,
     tokens: { input: 0, output: 0, reasoning: 0 },
     startedAt, endedAt: null,

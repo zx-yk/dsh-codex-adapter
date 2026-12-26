@@ -219,6 +219,7 @@ test('a failed step skips its dependents and fails the run; resume re-runs only 
     ['setup', 'done', 1], ['test', 'done', 2], ['deploy', 'done', 1], ['docs', 'done', 1],
   ]);
   assert.deepEqual(workers.calls.dispatch.slice(3).map((call) => call.spec.id), ['test', 'deploy']);
+  assert.notEqual(workers.calls.dispatch[1].spec.idempotency_key, workers.calls.dispatch[3].spec.idempotency_key);
   assert.equal(resumed.steps[1].error, undefined);
   assert.equal(resumed.steps[2].error, undefined);
   assert.equal(store.getRun(first.id).status, 'done');
@@ -245,6 +246,28 @@ test('resumeRun refuses while the run is still executing', async (t) => {
   gate.resolve();
   const done = await pending;
   assert.equal(done.status, 'done');
+});
+
+test('a lost dispatch response keeps the key until registration and then waits for that job', async t => {
+  const file = tempFile(t);
+  const keys = [];
+  const workers = {
+    async dispatch(spec, previous, register) {
+      keys.push(spec.idempotency_key);
+      if (keys.length === 2) register({ id: 'accepted' });
+      throw new Error('lost response');
+    },
+    async wait(id) { assert.equal(id, 'accepted'); return { status: 'done' }; },
+    async cancel() {},
+  };
+  const store = createWorkflowStore({ file, ...workers });
+  const template = store.saveTemplate({ name: 'lost', steps: [{ id: 'a', task: 'a' }] });
+  const first = await store.startRun(template.id);
+  assert.equal(first.status, 'failed');
+  const resumed = await createWorkflowStore({ file, ...workers }).resumeRun(first.id);
+  assert.equal(resumed.status, 'done');
+  assert.equal(resumed.steps[0].jobId, 'accepted');
+  assert.equal(keys[0], keys[1]);
 });
 
 test('cancelRun cancels the active job, marks pending steps skipped, and the run can be resumed', async (t) => {

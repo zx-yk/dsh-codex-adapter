@@ -6,7 +6,7 @@ import type { PanelCopy } from './index';
 import { S } from './styles';
 
 type GroupBy = 'byProject' | 'byModel' | 'byDay';
-type Filters = { q?: string; status?: string; from?: string; to?: string; project?: string; model?: string };
+type Filters = { q?: string; status?: string; from?: string; to?: string; project?: string; project_id?: string; model?: string };
 type PanelProps = {
   active: boolean;
   copy: PanelCopy;
@@ -19,8 +19,11 @@ const header = { ...S.tight, fontWeight: 500, opacity: 0.7 };
 const numeric = { ...S.tight, ...S.mono, textAlign: 'right' as const };
 
 export function GroupStats({ rows, label, copy, onSelect }: {
-  rows: any[]; label: string; copy: PanelCopy; onSelect: (key: string) => void;
+  rows: any[]; label: string; copy: PanelCopy; onSelect: (key: string, projectId?: string) => void;
 }) {
+  const names = new Map<string, number>();
+  for (const row of rows) if (row.project_id) names.set(row.key, (names.get(row.key) ?? 0) + 1);
+  const rowLabel = (row: any) => names.get(row.key) > 1 ? `${row.key} · ${row.project_path || row.project_id}` : row.key;
   return (
     <>
       <div style={S.muted}>{copy.historyGroupTip}</div>
@@ -36,11 +39,11 @@ export function GroupStats({ rows, label, copy, onSelect }: {
           </thead>
           <tbody>
             {rows.map((row) => (
-              <tr key={row.key}>
+              <tr key={row.project_id ?? row.key}>
                 <td style={{ ...S.cell, maxWidth: 240 }}>
                   {row.key === 'unknown' || !row.key ? copy.unknown : (
-                    <button type="button" style={{ ...bareButton, color: '#4c8dff', overflowWrap: 'anywhere' }} onClick={() => onSelect(row.key)}>
-                      {row.key}
+                    <button type="button" style={{ ...bareButton, color: '#4c8dff', overflowWrap: 'anywhere' }} onClick={() => onSelect(rowLabel(row), row.project_id)}>
+                      {rowLabel(row)}
                     </button>
                   )}
                 </td>
@@ -188,8 +191,8 @@ export function HistoryPanel({ active, get, post, copy }: PanelProps) {
   const renderJob = (job: any, index?: number) => (
     <HistoryJob key={job.id} job={job} copy={copy} post={post} onUpdated={refresh} openSession={openSession} sessionIndex={index} />
   );
-  const selectGroup = (key: string) => {
-    changeFilters(groupBy === 'byDay' ? { from: key, to: key } : groupBy === 'byProject' ? { project: key } : { model: key });
+  const selectGroup = (key: string, projectId?: string) => {
+    changeFilters(groupBy === 'byDay' ? { from: key, to: key } : groupBy === 'byProject' ? { project: key, project_id: projectId } : { model: key });
     setGroupBy('');
   };
   return (
@@ -216,7 +219,7 @@ export function HistoryPanel({ active, get, post, copy }: PanelProps) {
             </label>
             {(filtered || query) && <button type="button" style={S.btn} onClick={reset}>{copy.historyReset}</button>}
             {(['project', 'model'] as const).map((key) => filters[key] && (
-              <button key={key} type="button" style={S.btn} onClick={() => changeFilters({ [key]: '' })}>
+              <button key={key} type="button" style={S.btn} onClick={() => changeFilters(key === 'project' ? { project: '', project_id: '' } : { model: '' })}>
                 {key === 'model' ? copy.historyModel : copy.historyProject} · {filters[key]} ×
               </button>
             ))}

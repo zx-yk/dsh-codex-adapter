@@ -115,7 +115,13 @@ export const hub = {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(spec),
   }).then((b) => b.job),
-  list: ({ summary = false } = {}) => call(summary ? '/jobs?summary=1' : '/jobs').then((b) => b.jobs),
+  list: ({ summary, activeOnly, key } = {}) => {
+    const query = new URLSearchParams();
+    if (summary) query.set('summary', '1');
+    if (activeOnly) query.set('active_only', '1');
+    if (key) query.set('idempotency_key', key);
+    return call(query.size ? '/jobs?' + query : '/jobs').then((b) => b.jobs);
+  },
   // The LLM routes the HOST has configured. Only the hub can answer this: the
   // MCP server is a separate process with no ctx.llm. Returns [] rather than
   // throwing when the hub is too old to serve the route, so a stale hub

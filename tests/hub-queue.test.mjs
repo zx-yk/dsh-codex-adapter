@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'adapter-queue-')));
 process.env.HOME = process.env.USERPROFILE = home;
+process.env.DSH_ADAPTER_LOCK_DIR = join(home, 'locks');
 test.after(() => rmSync(home, { recursive: true, force: true }));
 const { WorkerRegistry, diagnoseBindings } = await import('../src/hub/index.mjs');
 const { acquireCwdLock, getCwdLocks, releaseCwdLockByJobId } = await import('../src/cwd-lock.mjs');
@@ -107,6 +108,32 @@ test('a standalone process lock wakes the queue when released without any local 
   for (let i = 0; job.queued && i < 30; i++) await delay(100);
   assert.equal(job.queued, false);
   await finish(job);
+});
+
+test('a failed lock retry wakes the failed job and lets the next workspace run', async t => {
+  const { hub, root, sub, start, finish, opened } = fixture(t);
+  const active = await start(root);
+  const blocked = await start(sub);
+  const sibling = await start(join(root, 'other'));
+  const result = hub.wait(blocked.id, 5000);
+  const claim = hub.claimWorkspace.bind(hub);
+  t.mock.method(hub, 'claimWorkspace', job => {
+    if (job === blocked) throw new Error('cannot remove stale lock');
+    return claim(job);
+  });
+  await finish(active);
+  await blocked.promise;
+  assert.equal((await result).status, 'failed');
+  assert.equal(blocked.failureKind, 'cwd_lock');
+  assert.match(blocked.error, /cannot remove stale lock/);
+  assert.equal(blocked.queued, false);
+  assert.equal(blocked.waitingFor, undefined);
+  assert.equal(blocked.wake, undefined);
+  assert.equal(blocked.waiters.length, 0);
+  assert.equal(hub.waiting.size, 0);
+  assert.deepEqual(opened, [root, sibling.cwd]);
+  await finish(sibling);
+  assert.deepEqual(getCwdLocks(), []);
 });
 
 test('a cancelled warm agent yields to the next writer once native idle is confirmed', async t => {

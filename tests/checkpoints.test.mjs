@@ -272,6 +272,62 @@ gitTest('a checkpoint taken in a subdirectory only restores that subtree', () =>
   assert.equal(existsSync(join(repo, 'new-outside.txt')), true);
 });
 
+gitTest('force in a subtree restores only its files and preserves sibling index and HEAD', () => {
+  const repo = makeRepo('subdir-head');
+  const dir = metaDir('subdir-head');
+  const sub = join(repo, 'module');
+  mkdirSync(sub);
+  const inside = join(sub, 'inside.txt');
+  const sibling = join(repo, 'tracked.txt');
+  writeFileSync(inside, 'base');
+  writeFileSync(join(sub, 'old.txt'), 'old');
+  git(repo, 'add', 'module');
+  git(repo, 'commit', '-qm', 'module');
+  writeFileSync(inside, 'snapshot');
+  writeFileSync(sibling, 'original sibling edit');
+  const record = createCheckpoint({ cwd: sub, dir });
+  writeFileSync(inside, 'commit');
+  rmSync(join(sub, 'old.txt'));
+  writeFileSync(join(sub, 'worker.txt'), 'new file');
+  git(repo, 'add', 'module');
+  git(repo, 'commit', '-qm', 'worker change');
+  const head = git(repo, 'rev-parse', 'HEAD');
+  writeFileSync(sibling, 'staged');
+  git(repo, 'add', 'tracked.txt');
+  writeFileSync(sibling, 'unstaged');
+  assert.throws(() => restoreCheckpoint(record.id, { dir }), /without moving HEAD/);
+  assert.equal(restoreCheckpoint(record.id, { dir, force: true }).headReset, false);
+  assert.equal(git(repo, 'rev-parse', 'HEAD'), head);
+  assert.equal(readFileSync(inside, 'utf8'), 'snapshot');
+  assert.equal(readFileSync(join(sub, 'old.txt'), 'utf8'), 'old');
+  assert.equal(existsSync(join(sub, 'worker.txt')), false);
+  assert.equal(git(repo, 'show', ':tracked.txt'), 'staged');
+  assert.equal(readFileSync(sibling, 'utf8'), 'unstaged');
+  assert.equal(git(repo, 'diff', '--cached', '--name-only'), 'tracked.txt');
+});
+
+gitTest('untracked files present before the checkpoint survive later staging and commits', () => {
+  const repo = makeRepo('untracked-index');
+  const sub = join(repo, 'only-untracked');
+  mkdirSync(sub);
+  const dir = metaDir('untracked-index');
+  const original = join(sub, 'notes.txt');
+  writeFileSync(original, 'my notes');
+  const subRecord = createCheckpoint({ cwd: sub, dir });
+  const rootRecord = createCheckpoint({ cwd: repo, dir });
+  writeFileSync(join(sub, 'added.txt'), 'worker');
+  git(repo, 'add', '-A');
+  writeFileSync(original, 'current contents');
+  assert.deepEqual(restoreCheckpoint(subRecord.id, { dir }).removed, ['added.txt']);
+  assert.equal(readFileSync(original, 'utf8'), 'current contents');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-qm', 'include notes');
+  writeFileSync(original, 'newer contents');
+  assert.ok(restoreCheckpoint(rootRecord.id, { dir, force: true }).headReset);
+  assert.equal(readFileSync(original, 'utf8'), 'newer contents');
+  assert.equal(git(repo, 'rev-parse', 'HEAD'), rootRecord.head);
+});
+
 gitTest('checkpoint metadata is capped at MAX_CHECKPOINTS entries', () => {
   const repo = makeRepo('cap');
   const dir = metaDir('cap');

@@ -20,7 +20,9 @@ export const HISTORY_PAGE_SIZE = 25;
 export function historyPath(filters, page) {
   const search = new URLSearchParams({ limit: String(HISTORY_PAGE_SIZE), offset: String(page * HISTORY_PAGE_SIZE) });
   for (const [key, value] of Object.entries(filters)) {
-    if (!value) continue;
+    // With a stable project id, the project string is just the filter chip's
+    // display label. Older hubs only return a name and still accept project.
+    if (!value || (key === 'project' && filters.project_id)) continue;
     if (key === 'from' || key === 'to') {
       const day = new Date(value + 'T00:00:00');
       if (key === 'to') day.setDate(day.getDate() + 1);

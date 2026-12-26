@@ -71,6 +71,18 @@ test('group totals use all runs for the success rate and include all three token
   for (const text of ['Workspace', '60.0%', '270', '95', '64']) assert.ok(html.includes(text));
 });
 
+test('matching project names are distinguished by their paths in the history table', () => {
+  const rows = [
+    { key: 'api', project_id: 'p1', project_path: '/a/api' },
+    { key: 'api', project_id: 'p2', project_path: '/b/api' },
+    { key: 'unique', project_id: 'p3', project_path: '/c/unique' },
+  ];
+  const html = render(GroupStats, { rows, label: 'Project', copy: {} });
+  assert.match(html, /api · \/a\/api/);
+  assert.match(html, /api · \/b\/api/);
+  assert.doesNotMatch(html, /\/c\/unique/);
+});
+
 test('only a failed project association shows the retry action', () => {
   const show = (status) => render(ProjectAttachment, {
     job: { project: { status, title: 'Shared' } }, copy: { projectRetry: 'Retry link' },
