@@ -46,6 +46,7 @@ export async function hubAvailable() {
     lastProbe = {
       base, at: Date.now(), ok: res.ok && body?.service === 'dsh-adapter-hub',
       managesCwdLocks: body?.manages_cwd_locks === true,
+      managesWorktrees: body?.manages_worktrees === true,
     };
   } catch {
     lastProbe = { base, at: Date.now(), ok: false };
@@ -56,6 +57,10 @@ export async function hubAvailable() {
 // Only delegate locking to the same hub that advertised it during mode resolution.
 export function hubManagesCwdLocks() {
   return lastProbe.ok && lastProbe.managesCwdLocks && probeCurrent(apiBase());
+}
+
+export function hubManagesWorktrees() {
+  return lastProbe.managesWorktrees === true && hubManagesCwdLocks();
 }
 
 async function call(path, init) {

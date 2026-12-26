@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { existsSync } from 'node:fs';
 import { createWorkflowStore } from './workflows.mjs';
-import { createWorktree, listWorktrees, removeWorktree } from './worktree.mjs';
+import { listWorktrees } from './worktree.mjs';
 import { readHistoryRecord } from './history.mjs';
 import { createCheckpoint, restoreCheckpoint, listCheckpoints, getCheckpoint, removeCheckpoint, cleanupOldCheckpoints } from './checkpoints.mjs';
 import { createScheduleStore } from './schedules.mjs';
@@ -33,42 +33,28 @@ export function buildWorkflowStore(hub, { file, responseWaitMs } = {}) {
     responseWaitMs,
     dispatch: async (spec, previous) => {
       const sourceCwd = spec.cwd ?? process.cwd();
-      let worktree;
-      if (spec.isolation === 'worktree') {
-        if (previous && existsSync(previous.path)) {
-          // Resume in the same checkout, including any edits left by the failed attempt.
-          const registered = listWorktrees(sourceCwd).find(tree => resolve(tree.path) === resolve(previous.path));
-          if (registered?.branch !== previous.branch) throw new Error(`workflow worktree no longer on ${previous.branch}: ${previous.path}`);
-          worktree = previous;
-        } else {
-          worktree = createWorktree({ cwd: sourceCwd });
-        }
+      const reuse = spec.isolation === 'worktree' && previous && existsSync(previous.path);
+      if (reuse) {
+        // Keep any edits from the failed attempt on the original branch.
+        const registered = listWorktrees(sourceCwd).find(tree => resolve(tree.path) === resolve(previous.path));
+        if (registered?.branch !== previous.branch) throw new Error(`workflow worktree no longer on ${previous.branch}: ${previous.path}`);
       }
-      const cwd = worktree?.path ?? sourceCwd;
-      try {
-        return await hub.spawn({
-          task: spec.task,
-          tier: spec.tier ?? 'flash',
-          effort: spec.effort ?? 'high',
-          cwd, source: 'workflow', manage_lock: true, queue_if_busy: true,
-          timeout_seconds: Number(spec.timeout_seconds) > 0 ? Number(spec.timeout_seconds) : 1800,
-          ...(spec.preset === undefined ? {} : { preset: spec.preset }),
-          ...(spec.provider === undefined ? {} : { provider: spec.provider }),
-          ...(spec.model === undefined ? {} : { model: spec.model }),
-          ...(spec.role === undefined ? {} : { role: spec.role }),
-          ...(spec.budget === undefined ? {} : { budget: spec.budget }),
-          ...(worktree ? { worktree } : {}),
-          origin_chain: [{ source: 'workflow', backend: 'hub', cwd }],
-          origin_depth: 1,
-        });
-      } catch (err) {
-        if (worktree && worktree !== previous) {
-          const accepted = [...hub.jobs.values()].find(job => job.worktree?.path === worktree.path);
-          if (accepted) return accepted;
-          removeWorktree(worktree);
-        }
-        throw err;
-      }
+      const cwd = reuse ? previous.path : sourceCwd;
+      return hub.spawn({
+        task: spec.task,
+        tier: spec.tier ?? 'flash',
+        effort: spec.effort ?? 'high',
+        cwd, source: 'workflow', manage_lock: true, queue_if_busy: true,
+        timeout_seconds: Number(spec.timeout_seconds) > 0 ? Number(spec.timeout_seconds) : 1800,
+        ...(spec.preset === undefined ? {} : { preset: spec.preset }),
+        ...(spec.provider === undefined ? {} : { provider: spec.provider }),
+        ...(spec.model === undefined ? {} : { model: spec.model }),
+        ...(spec.role === undefined ? {} : { role: spec.role }),
+        ...(spec.budget === undefined ? {} : { budget: spec.budget }),
+        ...(reuse ? { worktree: previous } : { isolation: spec.isolation }),
+        origin_chain: [{ source: 'workflow', backend: 'hub', cwd }],
+        origin_depth: 1,
+      });
     },
     findJob: id => hub.jobs?.get(id) ?? readHistoryRecord(id),
     wait: async (jobId, timeoutSeconds) => {

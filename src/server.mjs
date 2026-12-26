@@ -5,7 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { startJob, waitJob, cancelJob, listJobs, getJob, jobView } from './jobs.mjs';
-import { hubAvailable, hubManagesCwdLocks, hub } from './hub-client.mjs';
+import { hubAvailable, hubManagesCwdLocks, hubManagesWorktrees, hub } from './hub-client.mjs';
 import { startCliJob } from './cli-workers.mjs';
 import { listProfiles, resolveProfile } from './worker-profiles.mjs';
 import { readInheritedOrigin, extendOrigin, DEFAULT_ORIGIN_DEPTH_LIMIT } from './origin-guard.mjs';
@@ -45,15 +45,12 @@ const idempotencyKeySchema = z.string().min(1).max(200).optional().describe('Opt
 // Worker role: reviewer runs read-only (host sandbox read-only + write tools denied).
 const roleSchema = z.enum(['developer', 'reviewer']).optional().describe('Worker role: developer (default, full tools) or reviewer (read-only: host sandbox set to read-only and write tools denied). Reviewer is enforced in hub mode only; standalone and external CLI dispatches refuse it because they cannot enforce read-only. Required for allow_concurrent_cwd.');
 
-/**
- * Resolve the directory a worker actually runs in. isolation="worktree"
- * creates a fresh git worktree + branch for this dispatch and returns its
- * path; the caller keeps the worktree metadata so the result view can show
- * where the work lives (merge or discard it explicitly).
- */
-function resolveDispatchIsolation(workDir, isolation) {
-  if (isolation !== 'worktree') return { cwd: workDir, worktree: undefined };
-  const wt = createWorktree({ cwd: workDir });
+// A capable Hub creates the checkout after deduplication. Older hubs and
+// standalone workers still need an existing worktree before dispatch.
+async function resolveDispatchIsolation(workDir, isolation, mode) {
+  if (isolation !== 'worktree') return { cwd: workDir };
+  if (mode === 'hub' && hubManagesWorktrees()) return { cwd: workDir, isolation };
+  const wt = await createWorktree({ cwd: workDir });
   return { cwd: wt.path, worktree: wt };
 }
 
@@ -275,7 +272,7 @@ function claimDispatch(request, job) {
   const { lock, cwd, worktree, dropWorktree, origin } = request;
   pendingDispatches.delete(request);
   const actualCwd = job.cwd ?? job.worktree?.path;
-  if (actualCwd && actualCwd !== cwd && job.worktree?.path !== cwd && normalizeCwd(actualCwd) !== normalizeCwd(cwd)) {
+  if (request.isolation !== 'worktree' && actualCwd && actualCwd !== cwd && job.worktree?.path !== cwd && normalizeCwd(actualCwd) !== normalizeCwd(cwd)) {
     lock?.release();
     dropWorktree?.();
     job.duplicate = true;
@@ -304,8 +301,8 @@ function reconcilePending(jobs) {
 
 // Never repeat a POST after a lost reply. A missing row may simply mean
 // the first request is still starting, so keep its reservation and files.
-async function dispatchToHub({ key = randomUUID(), cwd, worktree, dropWorktree, origin, allowConcurrent, previous }, post) {
-  const managed = hubManagesCwdLocks();
+async function dispatchToHub({ key = randomUUID(), cwd, isolation, worktree, dropWorktree, origin, allowConcurrent, previous }, post) {
+  const managed = isolation === 'worktree' || hubManagesCwdLocks();
   let lock, sent;
   try {
     if (!managed) {
@@ -322,7 +319,7 @@ async function dispatchToHub({ key = randomUUID(), cwd, worktree, dropWorktree, 
     if (err instanceof CwdLockError) return { failure: { error: err.message, rejected_by: 'cwd-lock', holder: err.holder } };
     return { failure: { error: err.message } };
   }
-  const request = { key, cwd, worktree, dropWorktree, origin, previousId: previous?.id, lock };
+  const request = { key, cwd, isolation, worktree, dropWorktree, origin, previousId: previous?.id, lock };
   let job;
   try {
     job = await sent;
@@ -356,7 +353,7 @@ function spawnOnHub({ task, tier, effort, timeout, budget, role, lease, queueIfB
       timeoutSeconds: timeout, binding: bindingForTier(tier), origin: request.origin,
       allowConcurrentCwd: request.allowConcurrent, leaseSeconds: lease, budget, role, worktree: request.worktree,
     }),
-    ...options, queue_if_busy: queueIfBusy,
+    ...options, isolation: request.isolation, queue_if_busy: queueIfBusy,
   }));
 }
 
@@ -470,10 +467,6 @@ server.registerTool('dsh_run_worker', {
   // gate never creates one in the first place.
   let isolated = null;
   let anyRunStarted = false;
-  const ensureIsolated = () => {
-    if (isolated === null) isolated = resolveDispatchIsolation(workDir, isolation);
-    return isolated;
-  };
   const dropWorktree = () => {
     // Never delete a worktree a run already used: its partial changes are the
     // user's evidence to inspect/merge. Only an unused one is cleaned up.
@@ -486,7 +479,7 @@ server.registerTool('dsh_run_worker', {
     const mode = await resolveMode();
     const gated = roleGate({ role, allow_concurrent_cwd, backend: mode });
     if (gated) return { refusal: gated };
-    try { ensureIsolated(); }
+    try { isolated ??= await resolveDispatchIsolation(workDir, isolation, mode); }
     catch (err) { return { refusal: text({ error: err?.message ?? String(err), rejected_by: 'isolation' }) }; }
     const dispatchCwd = isolated.cwd;
     if (mode === 'hub') {
@@ -498,6 +491,8 @@ server.registerTool('dsh_run_worker', {
       });
       if (failure) return { refusal: text(failure), pending: failure.kind === 'pending-dispatch' ? failure : undefined };
       anyRunStarted = true;
+      // An escalation must use the tree that already contains the flash edits.
+      if (isolated?.isolation === 'worktree') isolated = { cwd: spawned.cwd, worktree: spawned.worktree };
       // The hub client slices this wait internally; a single request that
       // waits minutes would be cut by undici's 300 s header timeout and
       // reported as a bare "fetch failed" while the job kept running.
@@ -713,7 +708,7 @@ server.registerTool('dsh_spawn_worker', {
   const gated = roleGate({ role, allow_concurrent_cwd, backend: mode });
   if (gated) return gated;
   let isolated;
-  try { isolated = resolveDispatchIsolation(workDir, isolation); }
+  try { isolated = await resolveDispatchIsolation(workDir, isolation, mode); }
   catch (err) { return text({ error: err?.message ?? String(err), rejected_by: 'isolation' }); }
   const dispatchCwd = isolated.cwd;
   const dropWorktree = () => {

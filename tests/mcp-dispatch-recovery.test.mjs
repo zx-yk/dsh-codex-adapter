@@ -12,7 +12,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { MCP_VERSION } from '../src/runtime-version.mjs';
 
-async function fixture(t, managed = false) {
+async function fixture(t, { managed = false, worktrees = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsh-receipt-'));
   const cwd = join(home, 'repo');
   mkdirSync(cwd);
@@ -26,7 +26,7 @@ async function fixture(t, managed = false) {
     const send = (body, status = 200) => { res.writeHead(status); res.end(JSON.stringify(body)); };
     if (path === '/ping') {
       state.ping = req.headers;
-      return send({ service: 'dsh-adapter-hub', manages_cwd_locks: managed });
+      return send({ service: 'dsh-adapter-hub', manages_cwd_locks: managed, manages_worktrees: worktrees });
     }
     if (req.method === 'POST') {
       let data = '';
@@ -165,7 +165,7 @@ test('status finds the exact terminal continuation, ignoring previous children o
 });
 
 test('managed Hub owns the lock, receives queue options and uses distinct keys for escalation and continuation', async (t) => {
-  const s = await fixture(t, true);
+  const s = await fixture(t, { managed: true });
   await s.call('dsh_worker_config', { escalate_on_failure: true, tier_policy: 'auto' });
   s.post = (spec, res, send) => {
     const job = { ...spec, id: 'hub-' + s.posts.length, cwd: s.cwd, status: spec.tier === 'flash' ? 'failed' : 'done' };
@@ -191,4 +191,51 @@ test('managed Hub owns the lock, receives queue options and uses distinct keys f
   assert.deepEqual(await s.locks(), []);
   assert.equal(s.ping['x-dsh-adapter-version'], MCP_VERSION);
   assert.ok(Number(s.ping['x-dsh-adapter-pid']) > 0);
+});
+
+test('a managed worktree can have a different cwd without being a duplicate, even after a lost reply', async (t) => {
+  const s = await fixture(t, { managed: true, worktrees: true });
+  // Deliberately not a Git repo. The MCP must delegate creation to the Hub.
+  const worktree = { path: join(s.cwd, 'checkout'), branch: 'dsh/owned' };
+  const args = { task: 'start', cwd: s.cwd, isolation: 'worktree' };
+  s.post = (spec, res, send) => {
+    if (spec.task === 'reject') return send({ error: 'no HEAD', rejected_by: 'isolation' }, 400);
+    if (spec.task === 'retry') return send({ job: { ...s.jobs[0], duplicate: true } });
+    s.jobs.push({ id: 'hub-first', status: 'running', idempotency_key: spec.idempotency_key, cwd: worktree.path, worktree });
+    res.destroy();
+  };
+  const first = await s.call('dsh_spawn_worker', args);
+  assert.equal(first.id, 'hub-first');
+  assert.equal(first.duplicate, undefined);
+  assert.deepEqual(first.worktree, worktree);
+  assert.equal((await s.call('dsh_spawn_worker', { ...args, task: 'retry' })).duplicate, true);
+  assert.equal((await s.call('dsh_spawn_worker', { ...args, task: 'reject' })).rejected_by, 'isolation');
+  assert.ok(s.posts.every((p) => p.cwd === s.cwd && p.isolation === 'worktree' && p.manage_lock && !p.worktree));
+  assert.deepEqual(await s.locks(), []);
+});
+
+test('escalation reuses the managed worktree and preserves the flash edits if pro is rejected', async (t) => {
+  const s = await fixture(t, { managed: true, worktrees: true });
+  await s.call('dsh_worker_config', { escalate_on_failure: true, tier_policy: 'auto' });
+  const worktree = { path: join(s.cwd, 'checkout'), branch: 'dsh/owned' };
+  const marker = join(worktree.path, 'partial.txt');
+  s.post = (spec, res, send) => {
+    if (spec.tier === 'pro') return send({ error: 'pro unavailable' }, 409);
+    mkdirSync(worktree.path);
+    writeFileSync(marker, 'first attempt');
+    s.jobs.push({ id: 'hub-flash', idempotency_key: spec.idempotency_key, status: 'failed', cwd: worktree.path, worktree });
+    res.destroy();
+  };
+  const result = await s.call('dsh_run_worker', { task: 'edit', cwd: s.cwd, tier: 'flash', isolation: 'worktree' });
+  assert.deepEqual(s.posts.map((p) => p.tier), ['flash', 'pro']);
+  const [flash, pro] = s.posts;
+  assert.equal(flash.cwd, s.cwd);
+  assert.equal(flash.isolation, 'worktree');
+  assert.equal(flash.worktree, undefined);
+  assert.equal(pro.cwd, worktree.path);
+  assert.deepEqual(pro.worktree, worktree);
+  assert.equal(pro.isolation, undefined);
+  assert.equal(pro.manage_lock, true);
+  assert.deepEqual(result.worktree, worktree);
+  assert.ok(existsSync(marker));
 });

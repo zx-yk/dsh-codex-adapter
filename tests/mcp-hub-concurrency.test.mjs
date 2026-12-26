@@ -21,9 +21,11 @@ test('two MCP processes share one Hub job per key and respect the Hub workspace 
   const home = mkdtempSync(join(tmpdir(), 'dsh-two-mcp-'));
   const cwd = join(home, 'repo');
   const lockDir = join(home, 'locks');
+  const pool = join(home, '.dsh', 'worktrees', 'repo');
+  const trace = join(home, 'git-trace.jsonl');
   const env = {
     HOME: home, USERPROFILE: home, TEMP: home, TMP: home, LOCALAPPDATA: home, CLAUDECODE: '1',
-    DSH_ADAPTER_LOCK_DIR: lockDir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, 'gitconfig'),
+    GIT_TRACE2_EVENT: trace, DSH_ADAPTER_LOCK_DIR: lockDir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, 'gitconfig'),
   };
   Object.assign(process.env, env);
   mkdirSync(cwd);
@@ -58,7 +60,10 @@ test('two MCP processes share one Hub job per key and respect the Hub workspace 
   git('init', '-q');
   git('-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'init');
   const branches = () => git('branch', '--list', 'dsh/*', '--format=%(refname:short)').split('\n').filter(Boolean);
-  const worktrees = () => readdirSync(join(home, '.dsh', 'worktrees', 'repo'));
+  const worktrees = () => existsSync(pool) ? readdirSync(pool) : [];
+  // Count all checkouts, including any duplicate branch later cleaned up.
+  const checkouts = () => readFileSync(trace, 'utf8').split('\n')
+    .filter(line => line.includes('"event":"start"') && line.includes('"worktree","add"')).length;
   const locks = () => !existsSync(lockDir) ? [] : readdirSync(lockDir).filter((f) => f.endsWith('.json'))
     .map((f) => JSON.parse(readFileSync(join(lockDir, f), 'utf8')).jobId);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -126,13 +131,19 @@ test('two MCP processes share one Hub job per key and respect the Hub workspace 
   for (const rejection of refused) assert.match(rejection.error, /loader rejected/);
   assert.deepEqual(branches(), []);
   assert.deepEqual(worktrees(), []);
+  assert.equal(checkouts(), 0);
   assert.deepEqual(locks(), []);
 
   failBeforeStart = false;
-  const jobs = await Promise.all(Array.from({ length: 10 }, (_, i) => (i % 2 ? a : b)(spawn, isolated)));
+  const jobs = await Promise.all(Array.from({ length: 10 }, async (_, i) => {
+    const job = await (i % 2 ? a : b)(spawn, isolated);
+    assert.ok(job.id, JSON.stringify(job));
+    return job;
+  }));
   const first = jobs[0];
   assert.equal(posts, 10);
-  assert.ok(first.id, JSON.stringify(first));
+  assert.equal(jobs.filter(job => job.duplicate).length, 9);
+  assert.equal(checkouts(), 1);
   assert.ok(jobs.every((j) => j.id === first.id && j.cwd === first.cwd));
   assert.equal(runs.length, 1);
   assert.deepEqual(branches(), [first.worktree.branch]);

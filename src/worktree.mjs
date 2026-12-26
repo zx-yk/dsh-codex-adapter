@@ -5,13 +5,15 @@
 // only refuses the second writer). Creation is all-or-nothing: any git
 // failure removes the partial directory/branch and throws a readable error.
 
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { randomBytes } from 'node:crypto';
 
 const GIT_TIMEOUT_MS = 60_000;
+const run = promisify(execFile);
 
 function git(args, cwd) {
   return execFileSync('git', ['-C', cwd, ...args], {
@@ -31,11 +33,6 @@ export function repoRootOf(cwd) {
   } catch { return null; }
 }
 
-/** Whether cwd is a git checkout with at least one commit (worktree add needs HEAD). */
-export function hasGitHead(cwd) {
-  try { git(['rev-parse', '--verify', 'HEAD'], cwd); return true; } catch { return false; }
-}
-
 function slug(value) {
   return String(value ?? '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'worker';
 }
@@ -43,13 +40,18 @@ function slug(value) {
 /**
  * Create a worktree + branch for one dispatch.
  * @param {{cwd: string, name?: string}} opts
- * @returns {{path: string, branch: string, base_commit: string, repository_root: string}}
+ * @returns {Promise<{path: string, branch: string, base_commit: string, repository_root: string}>}
  */
-export function createWorktree({ cwd, name } = {}) {
-  const root = repoRootOf(cwd);
-  if (!root) throw new Error(`isolation=worktree needs a git checkout: ${cwd} is not inside one`);
-  if (!hasGitHead(root)) throw new Error(`isolation=worktree needs at least one commit: ${root} has no HEAD`);
-  const baseCommit = git(['rev-parse', 'HEAD'], root);
+export async function createWorktree({ cwd, name } = {}) {
+  // A checkout can take seconds. Leave the host free to serve other jobs.
+  const gitAsync = async (...args) => (await run('git', ['-C', cwd, ...args], {
+    encoding: 'utf8', timeout: GIT_TIMEOUT_MS, windowsHide: true,
+  })).stdout.trim();
+  let root, baseCommit;
+  try { root = resolve(await gitAsync('rev-parse', '--show-toplevel')); }
+  catch { throw new Error(`isolation=worktree needs a git checkout: ${cwd} is not inside one`); }
+  try { baseCommit = await gitAsync('rev-parse', '--verify', 'HEAD'); }
+  catch { throw new Error(`isolation=worktree needs at least one commit: ${root} has no HEAD`); }
   const tag = name ? slug(name) : `w-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
   // One directory per repo under the user's home: always writable, never
   // pollutes the repository's own status with an untracked worktree.
@@ -60,7 +62,7 @@ export function createWorktree({ cwd, name } = {}) {
   while (existsSync(path)) { path = join(pool, `${tag}-${suffix++}`); }
   const branch = `dsh/${slug(basename(path))}`;
   try {
-    git(['worktree', 'add', '-b', branch, path, 'HEAD'], root);
+    await gitAsync('worktree', 'add', '-b', branch, path, baseCommit);
   } catch (err) {
     try { rmSync(path, { recursive: true, force: true }); } catch {}
     try { git(['branch', '-D', branch], root); } catch {}

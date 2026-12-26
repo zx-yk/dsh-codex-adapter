@@ -62,7 +62,7 @@ test('hubSpawnSpec carries role only when not developer, and carries worktree', 
   assert.deepEqual(hubSpawnSpec({ ...base, worktree: wt }).worktree, wt);
 });
 
-test('createWorktree creates a branch + checkout and removeWorktree cleans both', () => {
+test('createWorktree creates a branch + checkout and removeWorktree cleans both', async () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-wt-src-'));
   const poolBefore = new Set(listWorktrees(root).map((w) => w.path));
   try {
@@ -73,7 +73,7 @@ test('createWorktree creates a branch + checkout and removeWorktree cleans both'
     execFileSync('git', ['add', '.'], { cwd: root });
     execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: root });
     assert.equal(repoRootOf(root), realpathSync(root));
-    const wt = createWorktree({ cwd: root });
+    const wt = await createWorktree({ cwd: root });
     assert.ok(existsSync(wt.path), 'worktree dir exists');
     assert.ok(existsSync(join(wt.path, 'a.txt')), 'worktree has the committed file');
     assert.ok(wt.branch.startsWith('dsh/'), 'branch is namespaced');
@@ -92,11 +92,11 @@ test('createWorktree creates a branch + checkout and removeWorktree cleans both'
   }
 });
 
-test('createWorktree refuses a directory that is not a git checkout', () => {
+test('createWorktree refuses a directory that is not a git checkout', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-wt-nogit-'));
   try {
     assert.equal(repoRootOf(dir), null);
-    assert.throws(() => createWorktree({ cwd: dir }), /needs a git checkout/);
+    await assert.rejects(createWorktree({ cwd: dir }), /needs a git checkout/);
   } finally {
     try { rmSync(dir, { recursive: true, force: true }); } catch {}
   }

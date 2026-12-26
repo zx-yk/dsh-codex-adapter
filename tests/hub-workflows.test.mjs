@@ -14,6 +14,7 @@ const { WorkerRegistry } = await import('../src/hub/index.mjs');
 const { buildWorkflowStore } = await import('../src/hub-extras.mjs');
 const { appendHistory } = await import('../src/history.mjs');
 const { listWorktrees } = await import('../src/worktree.mjs');
+const { acquireCwdLock } = await import('../src/cwd-lock.mjs');
 
 function gate() {
   let open;
@@ -169,6 +170,14 @@ test('an isolated step writes on its own branch, reuses it on retry and cleans a
   assert.deepEqual(calls, [tree.path, tree.path]);
   const rejected = await start({ isolation: 'worktree', role: 'invalid' });
   assert.match(rejected.steps[0].error, /role/);
+
+  // Force registration to fail *after* a checkout. Only the new one can go.
+  const lock = acquireCwdLock({ cwd: join(home, '.dsh', 'worktrees'), jobId: 'owner', mode: 'hub-host', backend: 'hub' });
+  try {
+    await assert.rejects(hub.spawn({
+      task: 'busy', cwd, isolation: 'worktree', manage_lock: true, queue_if_busy: false,
+    }), /held by running job owner/);
+  } finally { lock.release(); }
   assert.equal(listWorktrees(cwd).length, 2);
   assert.equal(git(cwd, 'branch', '--format=%(refname:short)', '--list', 'dsh/*'), tree.branch);
   assert.equal(readFileSync(join(tree.path, 'tracked'), 'utf8'), 'edit');

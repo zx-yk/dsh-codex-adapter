@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hub, hubAvailable, hubManagesCwdLocks } from '../src/hub-client.mjs';
+import { hub, hubAvailable, hubManagesCwdLocks, hubManagesWorktrees } from '../src/hub-client.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const server = readFileSync(join(root, 'src/server.mjs'), 'utf8');
@@ -27,21 +27,27 @@ test('a cached workspace-lock capability follows the hub address and expires', a
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   let managed = true;
+  let worktrees = true;
   const probe = t.mock.method(globalThis, 'fetch', async () => Response.json({
-    service: 'dsh-adapter-hub', manages_cwd_locks: managed,
+    service: 'dsh-adapter-hub', manages_cwd_locks: managed, manages_worktrees: worktrees,
   }));
   process.env.DSHPLUGIN_ADAPTER_HUB = 'http://127.0.0.1:45201';
   assert.equal(await hubAvailable(), true);
   assert.equal(hubManagesCwdLocks(), true);
+  assert.equal(hubManagesWorktrees(), true);
   process.env.DSHPLUGIN_ADAPTER_HUB = 'http://127.0.0.1:45202';
   assert.equal(hubManagesCwdLocks(), false);
+  assert.equal(hubManagesWorktrees(), false);
   managed = false;
   assert.equal(await hubAvailable(), true);
   assert.equal(hubManagesCwdLocks(), false);
+  assert.equal(hubManagesWorktrees(), false);
   managed = true;
+  worktrees = false;
   now += 10_001;
   assert.equal(await hubAvailable(), true);
   assert.equal(hubManagesCwdLocks(), true);
+  assert.equal(hubManagesWorktrees(), false);
   assert.equal(probe.mock.callCount(), 3);
 });
 

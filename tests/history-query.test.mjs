@@ -50,10 +50,11 @@ test('an external append refreshes the cached index and does not create a duplic
   assert.equal(readFileSync(historyPath(), 'utf8').split('"external"').length, 2);
 });
 
-test('two writers deduplicate shared jobs and preserve new records across project repairs', async () => {
+test('concurrent writers deduplicate shared jobs and preserve new records across project repairs', async () => {
   const src = new URL('../src/history.mjs', import.meta.url).href;
   const run = promisify(execFile);
-  await Promise.all(['hub', 'mcp'].map(writer => run(process.execPath, ['--input-type=module', '-e', `
+  const writers = ['hub', 'mcp', 'cli'];
+  await Promise.all(writers.map(writer => run(process.execPath, ['--input-type=module', '-e', `
     import { appendHistory, updateSessionProject } from ${JSON.stringify(src)};
     for (let i = 0; i < 20; i++) {
       appendHistory({ id: 'shared-' + i, status: 'done' });
@@ -62,10 +63,9 @@ test('two writers deduplicate shared jobs and preserve new records across projec
     }
   `])));
   const ids = readFileSync(historyPath(), 'utf8').trim().split('\n').map(line => JSON.parse(line).id);
-  const overlap = ids.filter(id => /^(hub|mcp|shared)-/.test(id));
-  assert.equal(overlap.length, 60);
-  assert.equal(new Set(overlap).size, 60);
-  assert.equal(readHistoryRecord('mcp-15').project.title, 'linked');
+  const expected = ['shared', ...writers].flatMap(writer => Array.from({ length: 20 }, (_, i) => writer + '-' + i));
+  assert.deepEqual(ids.filter(id => /^(hub|mcp|cli|shared)-/.test(id)).sort(), expected.sort());
+  for (const writer of writers) assert.equal(readHistoryRecord(writer + '-15').project.title, 'linked');
 });
 
 test('large multilingual rows leave space below 8 MiB, keep the latest rows and persist valid JSONL', () => {

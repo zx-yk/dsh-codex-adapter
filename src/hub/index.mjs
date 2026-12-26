@@ -12,6 +12,7 @@ import { homedir } from 'node:os';
 import { isAbsoluteCwd, canonicalCwd } from '../paths.mjs';
 import { acquireCwdLock, CwdLockError, cwdOverlaps, hubViewTerminal, normalizeCwd } from '../cwd-lock.mjs';
 import { createShardWriter, readMergedStatus } from '../status-shard.mjs';
+import { createWorktree, removeWorktree } from '../worktree.mjs';
 import { procAlive, killWorkerProcess, parsePid, ProcKillRefused } from '../proc-kill.mjs';
 import { installWorkerQuestionHandoff } from '../worker-question.mjs';
 import { appendHistory, backfillHistory, readHistory, readHistoryIds, readHistoryRecord, updateSessionProject } from '../history.mjs';
@@ -216,6 +217,12 @@ export function applyHubTierPolicy({ tier, provider, model, preset, tierPolicy }
     preset = undefined;
   }
   return { tier, provider, model, preset, clampedByPolicy };
+}
+
+function jobTiming(timeoutSeconds) {
+  const now = Date.now();
+  const startedAt = new Date(now).toISOString();
+  return { startedAt, lastEventAt: startedAt, timeoutSeconds, deadlineAt: new Date(now + timeoutSeconds * 1000).toISOString() };
 }
 
 export function taskTitle(task) {
@@ -677,8 +684,7 @@ export class WorkerRegistry {
           }
           continue;
         }
-        job.startedAt = job.lastEventAt = new Date().toISOString();
-        job.deadlineAt = new Date(Date.now() + job.timeoutSeconds * 1000).toISOString();
+        Object.assign(job, jobTiming(job.timeoutSeconds));
       }
       this.waiting.delete(job);
       job.queued = false;
@@ -735,7 +741,7 @@ export class WorkerRegistry {
     try { return await start; } finally { this.starting.delete(key); }
   }
 
-  async startJob({ manage_lock: manageLock = false, queue_if_busy: queueIfBusy, task, tier = 'flash', effort = 'high', cwd, source = 'api', provider, model, preset, timeout_seconds, lease_seconds, allow_concurrent_cwd: allowConcurrentCwd = false, budget, idempotency_key: idempotencyKey, role: roleRaw, worktree }) {
+  async startJob({ manage_lock: manageLock = false, queue_if_busy: queueIfBusy, task, tier = 'flash', effort = 'high', cwd, source = 'api', provider, model, preset, timeout_seconds, lease_seconds, allow_concurrent_cwd: allowConcurrentCwd = false, budget, idempotency_key: idempotencyKey, role: roleRaw, worktree, isolation }) {
     if (typeof task !== 'string' || task.trim() === '') {
       throw new Error('task must be a non-empty string');
     }
@@ -805,25 +811,35 @@ export class WorkerRegistry {
         }
       }
     }
-    // One canonical form for the job, the advisory lock and the workspace
-    // lookup: D:/x and D:\x must map to the same workspace on Windows.
-    const cwdPath = canonicalCwd(cwd);
-
     await this.ctx.get('loader')?.await();
+    const selection = { provider: resolvedProvider, model: resolvedModel, reasoningEffort: dispatchEffort };
+    const presets = this.ctx.get('agentPresets');
+    const cfg = this.getConfig?.() ?? {};
+    const wanted = preset ?? (tier === 'flash' ? cfg.preset_flash : cfg.preset_pro);
+    const presetId = presets === undefined
+      ? undefined
+      : (await presets.resolve(!wanted || wanted === 'default' ? undefined : wanted)).id;
 
+    // Only the winning request reaches this point. Retried workflows and
+    // escalations pass an existing worktree, which remains theirs to keep.
+    const createCheckout = isolation === 'worktree' && !worktree;
+    if (createCheckout) {
+      try { worktree = await createWorktree({ cwd }); }
+      catch (err) { throw Object.assign(err, { rejected_by: 'isolation' }); }
+      cwd = worktree.path;
+    }
+    const cwdPath = canonicalCwd(cwd);
     const id = `hub-${this.nextId++}-${process.pid.toString(36)}-${Date.now().toString(36)}`;
     const sessionId = `session-${randomUUID()}`;
     const timeoutSec = Number(timeout_seconds) > 0
       ? Number(timeout_seconds)
       : (Number(this.getConfig?.().default_timeout_seconds) || 1800);
-    const startedAt = new Date().toISOString();
     const job = {
       title: taskTitle(task), manageLock, sharedReader: allowConcurrentCwd,
       id, sessionId, tier, model: resolvedModel, provider: resolvedProvider, effort: dispatchEffort, task, source, cwd: cwdPath, mode: 'hub',
       status: 'running', turn: 0, step: 0, currentTool: null, toolCalls: 0,
       tokens: { input: 0, output: 0, reasoning: 0 },
-      startedAt, endedAt: null, lastEventAt: startedAt, timeoutSeconds: timeoutSec,
-      deadlineAt: new Date(Date.now() + timeoutSec * 1000).toISOString(),
+      ...jobTiming(timeoutSec), endedAt: null,
       result: null, error: null, stopReason: null, handle: null, waiters: [],
       lastText: '', texts: [], events: [], eventSeq: 0, disposing: false,
       continued_from: null, messages: { delivered: 0, pending: 0, refused: 0 }, messageLog: [],
@@ -833,14 +849,12 @@ export class WorkerRegistry {
       ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
       ...(lease_seconds === undefined ? {} : { lease: { seconds: lease_seconds, expiresAt: Date.now() + lease_seconds * 1000 } }),
     };
-    const selection = { provider: resolvedProvider, model: resolvedModel, reasoningEffort: dispatchEffort };
-    const presets = this.ctx.get('agentPresets');
-    const cfg = this.getConfig?.() ?? {};
-    const wanted = preset ?? (tier === 'flash' ? cfg.preset_flash : cfg.preset_pro);
-    const presetId = presets === undefined
-      ? undefined
-      : (await presets.resolve(!wanted || wanted === 'default' ? undefined : wanted)).id;
-    this.register(job, queueIfBusy ?? (manageLock && cfg.queue_if_busy === true));
+    try {
+      this.register(job, queueIfBusy ?? (manageLock && cfg.queue_if_busy === true));
+    } catch (err) {
+      if (createCheckout) removeWorktree(worktree);
+      throw err;
+    }
 
     const onEvent = (session, event) => this.trackEvent(sessionId, event);
 
@@ -1347,9 +1361,7 @@ export class WorkerRegistry {
       id: newId, sessionId: previous.sessionId, tier: previous.tier, model: previous.model, provider: previous.provider,
       effort: previous.effort, task: text, source: previous.source, cwd: previous.cwd, mode: 'hub',
       status: 'running', turn: 0, step: 0, currentTool: null, toolCalls: 0,
-      tokens: { input: 0, output: 0, reasoning: 0 }, startedAt: new Date().toISOString(), endedAt: null,
-      lastEventAt: new Date().toISOString(), timeoutSeconds: timeout,
-      deadlineAt: new Date(Date.now() + timeout * 1000).toISOString(),
+      tokens: { input: 0, output: 0, reasoning: 0 }, ...jobTiming(timeout), endedAt: null,
       result: null, error: null, stopReason: null, handle: null, waiters: [], lastText: '',
       events: [], eventSeq: 0, disposing: false, continued_from: previous.id,
       singleProject: previous.singleProject,
@@ -2051,7 +2063,7 @@ export async function apply(ctx) {
         const version = req.headers?.['x-dsh-adapter-version'];
         const pid = parsePid(req.headers?.['x-dsh-adapter-pid']);
         if (pid && typeof version === 'string') mcpVersions.set(pid, version);
-        return sendJson(res, 200, { ok: true, service: 'dsh-adapter-hub', version: MCP_VERSION, manages_cwd_locks: true });
+        return sendJson(res, 200, { ok: true, service: 'dsh-adapter-hub', version: MCP_VERSION, manages_cwd_locks: true, manages_worktrees: true });
       },
     }));
 
@@ -2170,12 +2182,15 @@ export async function apply(ctx) {
           if (req.method === 'POST' && parts.length === 0) {
             const payload = await readBody(req);
             try {
-              const job = await hub.spawn(payload);
-              return sendJson(res, 200, { ok: true, job: hub.view(job) });
+              const key = payload.idempotency_key;
+              const duplicate = hub.starting.has(key) || hub.idempotency.has(key);
+              const job = hub.view(await hub.spawn(payload));
+              if (duplicate) job.duplicate = true;
+              return sendJson(res, 200, { ok: true, job });
             } catch (err) {
               const registered = hub.idempotency.has(payload?.idempotency_key);
               const status = registered ? 500 : (err.status ?? 400);
-              return sendJson(res, status, { ok: false, error: err.message,
+              return sendJson(res, status, { ok: false, error: err.message, rejected_by: err.rejected_by,
                 ...(err.holder ? { rejected_by: 'cwd-lock', holder: { jobId: err.holder } } : {}) });
             }
           }
