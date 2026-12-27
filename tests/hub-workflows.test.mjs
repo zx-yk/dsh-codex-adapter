@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -196,19 +196,23 @@ function git(cwd, ...args) {
   return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
 }
 
-test('retry follows a moved worktree by branch and refuses to replace a missing checkout', async t => {
+test('retry preserves the source subdirectory in a moved worktree and refuses to replace a missing checkout', async t => {
   const { start, store, cwd, calls } = fixture(t, (dir, attempt) => {
     if (attempt === 1) {
+      assert.equal(readFileSync(join(dir, 'tracked'), 'utf8'), 'module');
       writeFileSync(join(dir, 'tracked'), 'unfinished edit');
       throw new Error('stopped');
     }
     assert.equal(readFileSync(join(dir, 'tracked'), 'utf8'), 'unfinished edit');
   });
   git(cwd, 'init', '-q');
+  const moduleDir = join(cwd, 'nested', 'project space');
+  mkdirSync(moduleDir, { recursive: true });
+  writeFileSync(join(moduleDir, 'tracked'), 'module');
   writeFileSync(join(cwd, 'tracked'), 'original');
-  git(cwd, 'add', 'tracked');
+  git(cwd, 'add', 'tracked', 'nested');
   git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'base');
-  const failed = await start({ isolation: 'worktree' });
+  const failed = await start({ cwd: moduleDir, isolation: 'worktree' });
   const tree = failed.steps[0].worktree;
   const moved = join(home, 'relocated checkout');
   git(cwd, 'worktree', 'move', tree.path, moved);
@@ -223,8 +227,10 @@ test('retry follows a moved worktree by branch and refuses to replace a missing 
   assert.equal(result.status, 'done', result.steps[0].error);
   assert.equal(result.steps[0].worktree.path, moved);
   assert.equal(result.steps[0].worktree.branch, tree.branch);
-  assert.deepEqual(calls, [tree.path, moved]);
+  assert.deepEqual(calls, [tree.path, moved].map(dir => join(dir, 'nested', 'project space')));
   assert.equal(listWorktrees(cwd).length, 2);
+  assert.equal(readFileSync(join(moduleDir, 'tracked'), 'utf8'), 'module');
+  assert.equal(readFileSync(join(moved, 'tracked'), 'utf8'), 'original');
   assert.equal(readFileSync(join(cwd, 'tracked'), 'utf8'), 'original');
 });
 

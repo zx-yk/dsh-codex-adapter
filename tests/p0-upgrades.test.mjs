@@ -16,7 +16,7 @@ const home = mkdtempSync(join(tmpdir(), 'dsh-idempotency-'));
 process.env.HOME = process.env.USERPROFILE = home;
 test.after(() => rmSync(home, { recursive: true, force: true }));
 const { WorkerRegistry } = await import('../src/hub/index.mjs');
-const { appendHistory } = await import('../src/history.mjs');
+const { appendHistory, readHistoryRecord } = await import('../src/history.mjs');
 const shard = { publish() {}, writer: 'test' };
 
 function registry(ctxExtra = {}) {
@@ -144,11 +144,12 @@ test('message ledger follows inbox inserted -> claimed -> delivered', () => {
   assert.equal(job.messageLog.length, 1);
 });
 
-test('workspace/changes summary is stored on the job and served via diff()', async () => {
+test('workspace/changes reads after the host indexes the event and before the job is archived', async () => {
   const summary = { turn: 1, cwd: '/repo', files: [{ path: 'a.js', added: 2, deleted: 1 }], total: 1, added: 2, deleted: 1 };
+  const records = new Map();
   const calls = [];
   const wc = {
-    summary: (sid, seq) => { calls.push(['summary', sid, seq]); return summary; },
+    summary: (sid, seq) => { calls.push(['summary', sid, seq]); return records.get(seq); },
     diff: async (sid, seq, index) => { calls.push(['diff', sid, seq, index]); return { kind: 'text', path: 'a.js', hunks: [] }; },
   };
   const r = registry({ workspaceChanges: wc });
@@ -156,12 +157,19 @@ test('workspace/changes summary is stored on the job and served via diff()', asy
   r.jobs.set(job.id, job);
   r.sessionJobs.set(job.sessionId, job);
   r.trackEvent(job.sessionId, { type: 'workspace/changes', seq: 42, data: { turn: 1 } });
+  // The host publishes synchronously from session.append(), then stores the record.
+  records.set(42, summary);
+  await Promise.resolve();
   assert.deepEqual(job.changedFiles, summary);
   assert.equal(job.changesSeq, 42);
   assert.deepEqual(r.view(job).changed_files, summary);
   const d = await r.diff(job.id, 0);
   assert.equal(d.available, true);
   assert.deepEqual(calls, [['summary', 's-w', 42], ['diff', 's-w', 42, 0]]);
+  job.status = 'done';
+  job.endedAt = new Date().toISOString();
+  r.publish();
+  assert.deepEqual(readHistoryRecord(job.id).changed_files, summary);
 });
 
 test('diff reports unavailable instead of throwing when the host lacks workspaceChanges', async () => {

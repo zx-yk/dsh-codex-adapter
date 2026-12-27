@@ -16,11 +16,11 @@ export function JobNotices({ jobs, enabled, desktop, copy }: {
   const [alerts, setAlerts] = useState<any[]>([]);
   useEffect(() => {
     if (!jobs) return;
-    const { statuses, changed } = jobNoticeChanges(previous.current, jobs, mountedAt);
+    const { statuses, changed, continued } = jobNoticeChanges(previous.current, jobs, mountedAt);
     previous.current = statuses;
     if (!enabled) { setAlerts((old) => old.length ? [] : old); return; }
-    if (!changed.length) return;
-    setAlerts((old) => [...changed, ...old.filter((j) => !changed.some((n) => n.id === j.id))]);
+    if (!changed.length && !continued.size) return;
+    setAlerts((old) => [...changed, ...old.filter((j) => !continued.has(j.id) && !changed.some((n) => n.id === j.id))]);
     if (desktop && canNotifyDesktop() && (document.hidden || !document.hasFocus())) {
       for (const job of changed) {
         try {

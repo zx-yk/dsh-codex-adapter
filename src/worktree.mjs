@@ -10,6 +10,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { randomBytes } from 'node:crypto';
+import { withGitWorkspaceLock } from './cwd-lock.mjs';
 
 const GIT_TIMEOUT_MS = 60_000;
 const run = promisify(execFile);
@@ -39,16 +40,19 @@ function slug(value) {
 /**
  * Create a worktree + branch for one dispatch.
  * @param {{cwd: string, name?: string}} opts
- * @returns {Promise<{path: string, branch: string, base_commit: string, repository_root: string}>}
+ * @returns {Promise<{path: string, branch: string, base_commit: string, repository_root: string, subdir?: string}>}
  */
 export async function createWorktree({ cwd, name } = {}) {
   // A checkout can take seconds. Leave the host free to serve other jobs.
   const gitAsync = async (...args) => (await run('git', ['-C', cwd, ...args], {
     encoding: 'utf8', timeout: GIT_TIMEOUT_MS, windowsHide: true,
   })).stdout.trim();
-  let root, baseCommit;
-  try { root = resolve(await gitAsync('rev-parse', '--show-toplevel')); }
-  catch { throw new Error(`isolation=worktree needs a git checkout: ${cwd} is not inside one`); }
+  let root, subdir, baseCommit;
+  try {
+    const location = await gitAsync('rev-parse', '--show-toplevel', '--show-prefix');
+    [root, subdir] = location.split(/\r?\n/);
+    root = resolve(root);
+  } catch { throw new Error(`isolation=worktree needs a git checkout: ${cwd} is not inside one`); }
   try { baseCommit = await gitAsync('rev-parse', '--verify', 'HEAD'); }
   catch { throw new Error(`isolation=worktree needs at least one commit: ${root} has no HEAD`); }
   const tag = name ? slug(name) : `w-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
@@ -68,12 +72,30 @@ export async function createWorktree({ cwd, name } = {}) {
     const detail = (err?.stderr ?? err?.message ?? String(err)).toString().trim().slice(0, 400);
     throw new Error(`could not create worktree for ${root}: ${detail}`);
   }
-  return { path, branch, base_commit: baseCommit, repository_root: root };
+  const tree = { path, branch, base_commit: baseCommit, repository_root: root };
+  if (subdir) {
+    tree.subdir = subdir.slice(0, -1); // --show-prefix ends with a slash.
+    // Git omits empty or untracked directories. Keep the requested cwd even there.
+    try { mkdirSync(worktreeCwd(tree), { recursive: true }); }
+    catch (err) { discardWorktree(tree); throw err; }
+  }
+  return tree;
+}
+
+/** The checkout can move between attempts. Its relative working directory stays the same. */
+export function worktreeCwd(tree) {
+  return tree.subdir ? join(tree.path, tree.subdir) : tree.path;
 }
 
 /** Remove only a registered adapter checkout. Git may refuse a locked tree. */
-export function removeWorktree({ repository_root, path, branch, deleteBranch = true } = {}) {
-  if (!path) throw new Error('removeWorktree needs a path');
+export function removeWorktree(tree = {}) {
+  if (!tree.path) throw new Error('removeWorktree needs a path');
+  return withGitWorkspaceLock(tree.path, 'worktree-remove', () => discardWorktree(tree));
+}
+
+// A rejected dispatch can discard its own fresh, unregistered checkout even
+// when a lock on the parent directory was the reason it could not start.
+export function discardWorktree({ repository_root, path, branch, deleteBranch = true }) {
   const out = { path, removed: false, branch_deleted: false };
   const [main, ...linked] = listWorktrees(repository_root ?? path);
   const tree = linked.find(entry => relative(entry.path, path) === '');

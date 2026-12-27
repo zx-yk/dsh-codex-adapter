@@ -11,7 +11,7 @@ import { listProfiles, resolveProfile } from './worker-profiles.mjs';
 import { readInheritedOrigin, extendOrigin, DEFAULT_ORIGIN_DEPTH_LIMIT } from './origin-guard.mjs';
 import { acquireCwdLock, releaseCwdLockByJobId, updateCwdLockHolder, getCwdLocks, settledHubLockIds, hubViewTerminal, CwdLockError, normalizeCwd } from './cwd-lock.mjs';
 import { hubSpawnSpec } from './dispatch-spec.mjs';
-import { createWorktree, removeWorktree, listWorktrees, repoRootOf } from './worktree.mjs';
+import { createWorktree, discardWorktree, removeWorktree, listWorktrees, repoRootOf, worktreeCwd } from './worktree.mjs';
 import { resolveWorkerCwd } from './paths.mjs';
 import { detectOrchestrator } from './process-info.mjs';
 import { prepareSandboxTemp } from './sandbox-temp.mjs';
@@ -41,7 +41,7 @@ const budgetSchema = z.object({
   max_steps: z.number().int().positive().optional().describe('Cap on agent steps (one model call plus its tools) for this job'),
   usd: z.number().positive().optional().describe('Cap on estimated USD spend (uses the configurable price table; unpriced routes never trip it)'),
 }).optional().describe('Optional hard caps for this job: {tokens?, tool_calls?, max_steps?, usd?}. Omitted = no budget cap (timeout/stall rules still apply).');
-const isolationSchema = z.enum(['shared', 'worktree']).optional().describe('Workspace isolation: shared (default) uses cwd directly under the cwd lock; worktree creates a fresh git worktree + branch for this worker (requires a git checkout with at least one commit) and reports it in the job view. The worktree is left in place for you to merge or discard. Supported for DSH dispatches only; external CLI workers (worker=...) refuse it.');
+const isolationSchema = z.enum(['shared', 'worktree']).optional().describe('Workspace isolation: shared (default) uses cwd directly under the cwd lock; worktree creates a fresh Git checkout and branch at HEAD, keeping the same relative subdirectory. The job reports cwd for execution and worktree.path for merging or removal. Supported for DSH dispatches only; external CLI workers (worker=...) refuse it.');
 const idempotencyKeySchema = z.string().min(1).max(200).optional().describe('Optional deduplication key: retrying a dispatch with the same key returns the original job instead of starting a second writer.');
 // Worker role: reviewer runs read-only (host sandbox read-only + write tools denied).
 const roleSchema = z.enum(['developer', 'reviewer']).optional().describe('Worker role: developer (default, full tools) or reviewer (read-only: host sandbox set to read-only and write tools denied). Reviewer is enforced in hub mode only; standalone and external CLI dispatches refuse it because they cannot enforce read-only. Required for allow_concurrent_cwd.');
@@ -52,7 +52,7 @@ async function resolveDispatchIsolation(workDir, isolation, mode) {
   if (isolation !== 'worktree') return { cwd: workDir };
   if (mode === 'hub' && hubManagesWorktrees()) return { cwd: workDir, isolation };
   const wt = await createWorktree({ cwd: workDir });
-  return { cwd: wt.path, worktree: wt };
+  return { cwd: worktreeCwd(wt), worktree: wt };
 }
 
 /** Server-facing wrappers around the pure capability gates (dispatch-policy.mjs). */
@@ -198,8 +198,11 @@ function originRefusal(res) {
  */
 const localIdempotency = createIdempotencyCache();
 const pendingDispatches = new Set();
+const keyConflict = { error: 'idempotency_key belongs to another dispatch', rejected_by: 'idempotency_key' };
 
-async function findIdempotentJob(key, withResult = false) {
+const sameParent = (job, previousId) => (job.continued_from ?? undefined) === previousId;
+
+async function findIdempotentJob(key, { withResult = false, previousId } = {}) {
   if (typeof key !== 'string' || key.trim() === '') return undefined;
   const duplicate = (job) => ({
     ...job, ...(!withResult && { result: undefined }), duplicate: true,
@@ -211,12 +214,13 @@ async function findIdempotentJob(key, withResult = false) {
   const cached = localIdempotency.get(key);
   if (cached !== undefined) {
     const local = getJob(cached);
-    if (local) return duplicate(jobView(local, { withResult }));
+    if (local) return previousId ? keyConflict : duplicate(jobView(local, { withResult }));
     localIdempotency.delete(key);
   }
   const jobs = await hub.list({ summary: true, key }).catch(() => null);
-  const prior = matchDispatch({ key }, jobs);
+  const prior = dispatchByKey(key, jobs);
   if (prior) {
+    if (!sameParent(prior, previousId)) return keyConflict;
     reconcilePending([prior]);
     if (withResult && !prior.from_history && prior.status !== 'running') {
       return duplicate(await hub.get(prior.id).catch(() => prior));
@@ -224,7 +228,8 @@ async function findIdempotentJob(key, withResult = false) {
     return duplicate(prior);
   }
   // Even an empty snapshot can precede completion of a dropped POST.
-  return [...pendingDispatches].find((p) => p.key === key)?.view;
+  const pending = [...pendingDispatches].find((p) => p.key === key);
+  if (pending) return pending.previousId === previousId ? pending.view : keyConflict;
 }
 
 // Older hubs leave the workspace reservation to this MCP process.
@@ -291,10 +296,15 @@ function claimDispatch(request, job) {
   return attachOrigin(job, job.id);
 }
 
-function matchDispatch({ key, previousId }, jobs) {
+function dispatchByKey(key, jobs) {
   let job = Array.isArray(jobs) && jobs.find(j => j?.id && j.idempotency_key === key);
   if (!job || job.originWriterAlive === false) job = archivedJob(readHistoryByKey(key)) ?? job;
-  if (job && (!previousId || job.continued_from === previousId)) return job;
+  return job;
+}
+
+function matchDispatch({ key, previousId }, jobs) {
+  const job = dispatchByKey(key, jobs);
+  if (job && sameParent(job, previousId)) return job;
 }
 
 function reconcilePending(jobs) {
@@ -331,6 +341,8 @@ async function dispatchToHub({ key = randomUUID(), cwd, isolation, worktree, dro
   try {
     job = await sent;
     if (!job?.id) throw new Error('hub returned no job id');
+    // Older hubs compared the key alone, even across different parents.
+    if (!sameParent(job, request.previousId)) throw Object.assign(new Error(keyConflict.error), { status: 409 });
   } catch (err) {
     const failure = dispatchFailure(err, { idempotencyKey: key });
     if (failure.rejected) {
@@ -440,7 +452,7 @@ server.registerTool('dsh_run_worker', {
   const timeout = timeout_seconds ?? sessionConfig.default_timeout_seconds;
   const depthLimit = depthLimitNow();
   if (idempotency_key !== undefined) {
-    const prior = await findIdempotentJob(idempotency_key, true);
+    const prior = await findIdempotentJob(idempotency_key, { withResult: true });
     if (prior) return text(prior);
   }
 
@@ -478,7 +490,7 @@ server.registerTool('dsh_run_worker', {
     // Never delete a worktree a run already used: its partial changes are the
     // user's evidence to inspect/merge. Only an unused one is cleaned up.
     if (anyRunStarted || !isolated?.worktree) return;
-    try { removeWorktree(isolated.worktree); } catch { /* best effort */ }
+    try { discardWorktree(isolated.worktree); } catch { /* best effort */ }
     isolated = null;
   };
 
@@ -720,7 +732,7 @@ server.registerTool('dsh_spawn_worker', {
   const dispatchCwd = isolated.cwd;
   const dropWorktree = () => {
     if (!isolated.worktree) return;
-    try { removeWorktree(isolated.worktree); } catch { /* best effort */ }
+    try { discardWorktree(isolated.worktree); } catch { /* best effort */ }
   };
   if (mode === 'hub') {
     const origin = extendOrigin({ inherited: INHERITED_ORIGIN, backend: 'hub', cwd: dispatchCwd, source: ORCHESTRATOR, depthLimit });
@@ -953,6 +965,10 @@ server.registerTool('dsh_worker_history', {
   } catch (err) { return text({ error: err?.message ?? String(err) }); }
 });
 
+function gitOperationError(err) {
+  return text({ error: err?.message ?? String(err), ...(err.holder && { rejected_by: 'cwd-lock', holder: err.holder }) });
+}
+
 server.registerTool('dsh_worker_worktree', {
   title: 'List or remove worker git worktrees',
   description: 'List git worktrees of a repository or remove one created by an isolation="worktree" dispatch. action="list" (default) lists worktrees under a cwd; action="remove" asks Git to remove the matching dsh/ worktree (force) and optionally its branch. Locked trees are kept. Use the worktree fields reported in a dispatch result to merge or discard isolated work.',
@@ -971,7 +987,7 @@ server.registerTool('dsh_worker_worktree', {
     }
     const dir = resolveWorkerCwd(cwd);
     return text({ ok: true, cwd: dir, worktrees: listWorktrees(dir) });
-  } catch (err) { return text({ error: err?.message ?? String(err) }); }
+  } catch (err) { return gitOperationError(err); }
 });
 
 server.registerTool('dsh_worker_message', {
@@ -999,14 +1015,21 @@ server.registerTool('dsh_worker_continue', {
     job_id: z.string(),
     text: z.string().min(1),
     timeout_seconds: z.number().int().positive().max(7200).optional(),
+    idempotency_key: idempotencyKeySchema.describe('Retry the same continuation with the same job_id and key. Use a new key for each new instruction.'),
   },
-}, async ({ job_id, text: instruction, timeout_seconds }) => {
+}, async ({ job_id, text: instruction, timeout_seconds, idempotency_key }) => {
   if (!sessionConfig.enabled) return dispatchDisabled();
   if (!job_id.startsWith('hub-')) return text({ error: 'continuing is only supported for hub jobs' });
-  const pending = [...pendingDispatches].find((p) => p.previousId === job_id);
-  if (pending) return text(pending.view);
-  if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
   try {
+    if (idempotency_key !== undefined) {
+      const prior = await findIdempotentJob(idempotency_key, { previousId: job_id });
+      if (prior) return text(prior);
+    } else {
+      // Without a key the parent is the only way to recognize a lost receipt.
+      const pending = [...pendingDispatches].find((p) => p.previousId === job_id);
+      if (pending) return text(pending.view);
+    }
+    if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
     let before;
     let fromHistory = false;
     try {
@@ -1027,7 +1050,7 @@ server.registerTool('dsh_worker_continue', {
     if (!before?.cwd || before.id !== job_id) return text({ error: fromHistory ? 'the historical job has no recorded workspace; cannot reserve its cwd' : 'hub did not identify the worker workspace' });
     const cwd = resolveWorkerCwd(before.cwd);
     const { job, failure } = await dispatchToHub({
-      cwd, previous: before, key: `continue-${randomUUID()}`,
+      cwd, previous: before, key: idempotency_key ?? `continue-${randomUUID()}`,
     }, (options) => hub.continue(job_id, instruction, timeout_seconds, options));
     return text(failure ?? job);
   } catch (err) { return text({ error: err?.message ?? String(err) }); }
@@ -1190,12 +1213,12 @@ server.registerTool('dsh_checkpoint_list', {
 
 server.registerTool('dsh_checkpoint_restore', {
   title: 'Restore a git checkpoint',
-  description: 'Roll a repository back to a checkpoint: tracked files return to the snapshot, untracked files added since are removed, pre-existing untracked files are kept. Refuses while a git operation is in progress and when HEAD moved (force restores only the recorded directory for subdirectory checkpoints and resets the branch for repository-root checkpoints). Requires the hub.',
+  description: 'Roll back tracked files and remove new untracked files in the checkpoint directory. Refuses while a worker holds the directory or Git is busy. If HEAD moved, force restores only the recorded directory for subdirectory checkpoints and resets the branch for repository-root checkpoints. Requires the hub.',
   inputSchema: { checkpoint_id: z.string(), force: z.boolean().optional() },
 }, async ({ checkpoint_id, force }) => {
   if (!(await hubAvailable())) return text({ error: 'hub not reachable' });
   try { return text(await hub.checkpointRestore(checkpoint_id, force === true)); }
-  catch (err) { return text({ error: err?.message ?? String(err) }); }
+  catch (err) { return gitOperationError(err); }
 });
 
 server.registerTool('dsh_checkpoint_remove', {
@@ -1421,7 +1444,7 @@ server.registerTool('dsh_memory_remove', {
 
 server.registerTool('dsh_hook_save', {
   title: 'Save an event hook',
-  description: 'Create or update a hook that dispatches a follow-up worker job when a job settles (job.settled/job.done/job.failed/job.cancelled). match filters by status/tier/source/role. Requires the hub.',
+  description: 'Create or update a hook that dispatches a follow-up worker job when a job settles (job.settled/job.done/job.failed/job.cancelled). Hook jobs do not trigger other hooks. match filters by status/tier/source/role. Requires the hub.',
   inputSchema: {
     id: z.string().optional(),
     name: z.string(),

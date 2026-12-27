@@ -213,6 +213,18 @@ export function acquireCwdLock({ cwd, jobId, backend, mode, startedAt, allowConc
   };
 }
 
+/** A synchronous restore or removal is a writer for the duration of the Git operation. */
+export function withGitWorkspaceLock(cwd, operation, run) {
+  let lock;
+  try {
+    lock = acquireCwdLock({ cwd, jobId: operation, backend: 'git', mode: 'git', startedAt: new Date().toISOString() });
+    return run();
+  } catch (err) {
+    if (err instanceof CwdLockError) err.message = `Cannot run ${operation}: workspace ${cwd} is held by job ${err.holder.jobId ?? '(starting)'}`;
+    throw err;
+  } finally { lock?.release(); }
+}
+
 /** Backfill the real job id after a spawn whose id was unknown at acquire time (hub path). */
 export function updateCwdLockHolder({ cwd, jobId }) {
   const key = normalizeCwd(cwd);

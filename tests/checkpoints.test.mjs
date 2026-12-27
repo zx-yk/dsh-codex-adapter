@@ -8,7 +8,11 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import {
+
+const ROOT = mkdtempSync(join(tmpdir(), 'dsh-checkpoints-'));
+process.env.DSH_ADAPTER_LOCK_DIR = join(ROOT, 'locks');
+const { acquireCwdLock } = await import('../src/cwd-lock.mjs');
+const {
   MAX_CHECKPOINTS,
   cleanupOldCheckpoints,
   createCheckpoint,
@@ -16,13 +20,12 @@ import {
   listCheckpoints,
   removeCheckpoint,
   restoreCheckpoint,
-} from '../src/checkpoints.mjs';
+} = await import('../src/checkpoints.mjs');
 
 let gitAvailable = true;
 try { execFileSync('git', ['--version'], { stdio: 'ignore' }); } catch { gitAvailable = false; }
 const gitTest = gitAvailable ? test : (name, fn) => test(name, { skip: 'git is not available' }, fn);
 
-const ROOT = mkdtempSync(join(tmpdir(), 'dsh-checkpoints-'));
 const DAY_MS = 24 * 60 * 60 * 1000;
 after(() => { try { rmSync(ROOT, { recursive: true, force: true }); } catch {} });
 
@@ -270,6 +273,37 @@ gitTest('a checkpoint taken in a subdirectory only restores that subtree', () =>
   assert.equal(existsSync(join(sub, 'new-inside.txt')), false);
   assert.equal(readFileSync(join(repo, 'outside.txt'), 'utf8'), 'worker outside\n', 'files outside cwd are not touched');
   assert.equal(existsSync(join(repo, 'new-outside.txt')), true);
+});
+
+gitTest('restore respects active writers, even with force, without locking sibling directories', () => {
+  const repo = makeRepo('busy');
+  const dir = metaDir('busy');
+  const active = join(repo, 'active');
+  const sibling = join(repo, 'sibling');
+  mkdirSync(active);
+  mkdirSync(sibling);
+  const file = join(active, 'tracked');
+  const draft = join(active, 'draft');
+  writeFileSync(file, 'original');
+  writeFileSync(join(sibling, 'tracked'), 'other');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'two modules');
+  const root = createCheckpoint({ cwd: repo, dir });
+  const other = createCheckpoint({ cwd: sibling, dir });
+  const lock = acquireCwdLock({ cwd: active, jobId: 'writing', backend: 'hub', mode: 'hub-host' });
+  try {
+    writeFileSync(file, 'edited');
+    writeFileSync(draft, 'new');
+    for (const force of [false, true]) {
+      assert.throws(() => restoreCheckpoint(root.id, { dir, force }), { name: 'CwdLockError', message: /writing/ });
+    }
+    assert.equal(restoreCheckpoint(other.id, { dir }).restored, true);
+    assert.equal(readFileSync(file, 'utf8'), 'edited');
+    assert.equal(readFileSync(draft, 'utf8'), 'new');
+  } finally { lock.release(); }
+  assert.equal(restoreCheckpoint(root.id, { dir }).restored, true);
+  assert.equal(readFileSync(file, 'utf8'), 'original');
+  assert.equal(existsSync(draft), false);
 });
 
 gitTest('force in a subtree restores only its files and preserves sibling index and HEAD', () => {

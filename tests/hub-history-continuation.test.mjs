@@ -81,6 +81,35 @@ test('a history-only job resumes its DSH session and creates a continuation', as
   assert.equal(resumeCalls[0].agentOptions.reasoningEffort, 'high');
 });
 
+test('a continuation key survives a restart and belongs only to its original parent', async () => {
+  const parent = { ...baseRecord, id: 'hub-original', idempotencyKey: 'initial' };
+  appendHistory(parent);
+  const { registry, resumeCalls } = resumeRegistry();
+  const key = { idempotency_key: 'follow-up' };
+  const resume = () => registry.continueJob(parent.id, 'same instruction', key);
+  const [first, retry] = await Promise.all([resume(), resume()]);
+  assert.equal(retry, first);
+  await first.promise;
+  assert.equal(first.status, 'done');
+  assert.equal(resumeCalls.length, 1);
+  await assert.rejects(registry.continueJob('hub-other', 'next', key), { status: 409 });
+  await assert.rejects(registry.spawn({ task: 'new', ...key }), { status: 409 });
+  await assert.rejects(registry.continueJob(parent.id, 'next', { idempotency_key: 'initial' }), { status: 409 });
+  await assert.rejects(registry.continueJob(parent.id, 'next', { idempotency_key: '   ' }), /idempotency_key/);
+  // The fixture suppresses automatic publishing. Persist the real completed job.
+  appendHistory(first);
+  const cold = resumeRegistry();
+  const archived = await cold.registry.continueJob(parent.id, 'same instruction', key);
+  assert.equal(archived.id, first.id);
+  assert.equal(archived.from_history, true);
+  await assert.rejects(cold.registry.continueJob(first.id, 'next', key), { status: 409 });
+  assert.equal(cold.resumeCalls.length, 0);
+  const another = await cold.registry.continueJob(parent.id, 'same instruction', { idempotency_key: 'new-round' });
+  await another.promise;
+  assert.notEqual(another.id, first.id);
+  assert.equal(cold.resumeCalls.length, 1);
+});
+
 test('a missing DSH session is reported as such, not as an unknown job', async () => {
   appendHistory({ ...baseRecord, id: 'hub-43-hist', sessionId: 'session-gone' });
   const { registry } = resumeRegistry(async () => {

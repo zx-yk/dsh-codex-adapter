@@ -160,6 +160,8 @@ test('hooks use the hub lock and fail fast when busy', async () => {
   assert.equal(h.spawned[0].source, 'hook');
   assert.equal(h.spawned[0].manage_lock, true);
   assert.equal(h.spawned[0].queue_if_busy, false);
+  await h.out.fireHooks({ ...h.spawned[0], id: 'review', status: 'done' });
+  assert.equal(h.spawned.length, 1);
   for (const d of h.disposers) d();
   rmSync(h.configDir, { recursive: true, force: true });
 });

@@ -58,6 +58,27 @@ test('fire dispatches matching hooks and records the outcome', async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('a follow-up never starts a new round, and counters survive reload', async (t) => {
+  const { store, file, dir } = makeStore();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  store.save({ name: 'all', task: 'summarize' });
+  store.save({ name: 'review', event: 'job.done', role: 'reviewer', task: 'review' });
+  store.save({ name: 'elsewhere', match: { source: 'schedule' }, task: 'check' });
+  const calls = [];
+  const dispatch = spec => {
+    calls.push(spec);
+    return { id: 'job-' + calls.length };
+  };
+  await store.fire({ id: 'seed', status: 'done', source: 'codex' }, dispatch);
+  assert.equal(calls.length, 2);
+  for (const spec of calls.slice()) {
+    assert.deepEqual(await store.fire({ ...spec, status: 'done' }, dispatch), []);
+  }
+  assert.equal(calls.length, 2);
+  assert.deepEqual(createHookStore({ file }).list().map(h => [h.runs, h.lastJobId]),
+    [[1, 'job-1'], [1, 'job-2'], [0, null]]);
+});
+
 test('fire records a dispatch failure without throwing', async () => {
   const { store, dir } = makeStore();
   store.save({ name: 'boom', event: 'job.failed', task: 't' });

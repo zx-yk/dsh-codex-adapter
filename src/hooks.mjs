@@ -65,6 +65,21 @@ export function createHookStore({ file, now = () => new Date().toISOString(), ma
     return event;
   }
 
+  function matchingHooks(job) {
+    // Follow-ups end the chain, even for rules matching every settled job.
+    if (!job || job.source === 'hook') return [];
+    const { status } = job;
+    if (!['done', 'failed', 'cancelled', 'needs_input'].includes(status)) return [];
+    return state.hooks.filter(h => {
+      if (!h.enabled || (h.event !== 'job.settled' && h.event !== `job.${status}`)) return false;
+      const m = h.match ?? {};
+      return (m.status === undefined || m.status === status)
+        && (m.tier === undefined || m.tier === job.tier)
+        && (m.source === undefined || m.source === job.source)
+        && (m.role === undefined || m.role === (job.role ?? 'developer'));
+    });
+  }
+
   return {
     list() { return clone(state.hooks); },
 
@@ -118,31 +133,13 @@ export function createHookStore({ file, now = () => new Date().toISOString(), ma
     },
 
     /** Hooks whose event + match apply to a settled job view. */
-    matching(job) {
-      if (!job || typeof job !== 'object') return [];
-      const status = job.status;
-      const event = status === 'done' ? 'job.done' : status === 'failed' ? 'job.failed' : status === 'cancelled' ? 'job.cancelled' : null;
-      return state.hooks.filter((h) => {
-        if (!h.enabled) return false;
-        if (h.event === 'job.settled') {
-          if (!['done', 'failed', 'cancelled', 'needs_input'].includes(status)) return false;
-        } else if (h.event !== event) {
-          return false;
-        }
-        const m = h.match ?? {};
-        if (m.status !== undefined && m.status !== status) return false;
-        if (m.tier !== undefined && m.tier !== job.tier) return false;
-        if (m.source !== undefined && m.source !== job.source) return false;
-        if (m.role !== undefined && (job.role ?? 'developer') !== m.role) return false;
-        return true;
-      }).map(clone);
-    },
+    matching(job) { return clone(matchingHooks(job)); },
 
     /** Fire matching hooks for a settled job via `dispatch`; never throws. */
     async fire(job, dispatch) {
       if (typeof dispatch !== 'function') return [];
       const fired = [];
-      for (const hook of state.hooks.filter((h) => this.matching(job).some((m) => m.id === h.id))) {
+      for (const hook of matchingHooks(job)) {
         const stamp = now();
         let status = 'dispatched';
         let jobId = null;

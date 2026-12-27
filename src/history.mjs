@@ -100,10 +100,14 @@ function historyIndex() {
     try { rec = JSON.parse(line); } catch { continue; }
     if (rec?.id && !synthetic(rec)) jobs.set(rec.id, normalizeTextColumns(rec));
   }
-  const byKey = new Map();
-  for (const record of jobs.values()) if (record.idempotency_key) byKey.set(record.idempotency_key, record.id);
-  index = { jobs, byKey, size: stat?.size, mtimeMs: stat?.mtimeMs, ino: stat?.ino, count: rows.length };
+  index = { jobs, byKey: new Map(), continuedBy: new Map(), size: stat?.size, mtimeMs: stat?.mtimeMs, ino: stat?.ino, count: rows.length };
+  for (const record of jobs.values()) indexLinks(index, record);
   return index;
+}
+
+function indexLinks(current, record) {
+  if (record.idempotency_key) current.byKey.set(record.idempotency_key, record.id);
+  if (record.status === 'done' && record.continued_from) current.continuedBy.set(record.continued_from, record.id);
 }
 
 /** Lookup is bounded by the same retention policy as history.jsonl. */
@@ -165,7 +169,7 @@ export function appendHistory(job) {
     const { size, mtimeMs, ino } = statSync(FILE);
     const record = JSON.parse(line);
     current.jobs.set(job.id, record);
-    if (record.idempotency_key) current.byKey.set(record.idempotency_key, record.id);
+    indexLinks(current, record);
     Object.assign(current, { size, mtimeMs, ino, count: current.count + 1 });
     if (size > MAX_BYTES || current.count > MAX_RECORDS) rewriteHistory(current.jobs);
   });
@@ -243,7 +247,10 @@ export function readHistory({ limit = 100, offset = 0, tier, status, source, q, 
 }
 
 export function readHistoryRecord(id) {
-  return structuredClone(historyIndex().jobs.get(id) ?? null);
+  const { jobs, continuedBy } = historyIndex();
+  const record = structuredClone(jobs.get(id) ?? null);
+  if (record?.status === 'needs_input' && continuedBy.has(id)) record.continued_by = continuedBy.get(id);
+  return record;
 }
 
 export function historyStats(filter = {}) {

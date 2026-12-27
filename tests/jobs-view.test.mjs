@@ -175,6 +175,67 @@ test('a needs_input job holds the workspace lock only while disposing', loadOpts
   assert.equal(workspaceLocks([{ id: 'f', cwd: '/repo', status: 'failed', disposing: true }]).length, 1);
 });
 
+test('board lock badges follow the actual workspace owner, including a cancelled warm writer', loadOpts, async () => {
+  const { workspaceLocks, heldWorkspaces } = await view();
+  const reader = { id: 'reader', cwd: '/repo', status: 'running', holds_lock: false };
+  const writer = { id: 'writer', cwd: '/repo', status: 'cancelled', holds_lock: true, workspaceHeld: true };
+  const rows = [reader, writer, { ...writer, id: 'stale', status: 'orphaned' }, { ...writer, id: 'gone', originWriterAlive: false }];
+  assert.deepEqual(workspaceLocks(rows).map(l => l.holder.jobId), ['writer']);
+  assert.deepEqual(heldWorkspaces(rows)[0].jobs, [writer]);
+  assert.deepEqual(workspaceLocks([{ ...writer, holds_lock: false }]), []);
+});
+
+test('only a successful direct continuation retires its question and clears its alert', loadOpts, async () => {
+  const { boardSnapshot, jobNoticeChanges, reconcileGhosts, finishedCountOf, statusInfoOf } = await view();
+  const question = { id: 'q', status: 'needs_input' }, other = { ...question, id: 'other' };
+  const old = [question, other];
+  const failed = await boardSnapshot([...old, { id: 'fail', continued_from: 'q', status: 'failed' }], {}, assert.fail);
+  assert.equal(failed[0].status, 'needs_input');
+  const next = await boardSnapshot([{ ...question, continued_by: 'ok' }, other], {}, assert.fail);
+  assert.equal(next[0].status, 'continued');
+  assert.equal(statusInfoOf(next[0], { statusContinued: '已续接' }).label, '已续接');
+  assert.equal(finishedCountOf(next), 1);
+  const notices = jobNoticeChanges(jobNoticeChanges(null, old, 0).statuses, next, 0);
+  assert.deepEqual([...notices.continued], ['q']);
+  assert.deepEqual(notices.changed, []);
+  assert.deepEqual(Object.keys(reconcileGhosts(next, reconcileGhosts(old, {}, 0), 1)), ['other']);
+});
+
+test('a disappearing job gets one history lookup before the board decides to show an orphan', loadOpts, async () => {
+  const { boardSnapshot, reconcileGhosts, displayJobs } = await view();
+  const running = ['done', 'fail', 'missing', 'error'].map(id => ({ id, status: 'running' }));
+  const calls = [];
+  const lookup = async id => {
+    calls.push(id);
+    if (id === 'error') throw new Error('unreachable');
+    if (id === 'missing') return;
+    return { id, status: id === 'done' ? 'done' : 'failed', result: 'full answer', from_history: true };
+  };
+  let ghosts = reconcileGhosts(running, {}, 0);
+  for (let i = 1; i <= 6; i++) {
+    const live = await boardSnapshot([], ghosts, lookup);
+    ghosts = reconcileGhosts(live, ghosts, i * 3000);
+    const rows = displayJobs(live, ghosts);
+    assert.equal(rows.length, 4);
+    if (i === 1) { assert.deepEqual(calls, []); continue; }
+    assert.deepEqual(rows.map(j => j.status).sort(), ['done', 'failed', 'orphaned', 'orphaned']);
+    assert.equal(ghosts.done.job.result, undefined);
+  }
+  assert.deepEqual(calls.sort(), ['done', 'error', 'fail', 'missing']);
+  assert.equal((await boardSnapshot([running[0]], ghosts, assert.fail))[0].status, 'running');
+});
+
+test('a dead writer yields to history, and a cold continuation can retire a cached question', loadOpts, async () => {
+  const { boardSnapshot, reconcileGhosts } = await view();
+  const stale = [{ id: 'q', status: 'running', originWriterAlive: false }];
+  const snapshot = await boardSnapshot(stale, {}, async id => ({ id, status: 'needs_input', from_history: true }));
+  assert.equal(snapshot[0].status, 'needs_input');
+  const ghosts = reconcileGhosts(snapshot, {}, 1);
+  assert.deepEqual(await boardSnapshot(stale, ghosts, assert.fail), snapshot);
+  const next = await boardSnapshot([{ id: 'next', status: 'done', continued_from: 'q' }], ghosts, assert.fail);
+  assert.equal(next.find(j => j.id === 'q').status, 'continued');
+});
+
 test('elapsed clock freezes while orphaned and resumes after reconnect', loadOpts, async () => {
   const { reconcileGhosts, displayJobs, activeElapsedSeconds, elapsedOf, formatElapsed, orphanFreezeAt } = await view();
   const t0 = 1_700_000_000_000;

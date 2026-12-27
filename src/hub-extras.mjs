@@ -12,7 +12,8 @@ import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { existsSync } from 'node:fs';
 import { createWorkflowStore } from './workflows.mjs';
-import { listWorktrees } from './worktree.mjs';
+import { listWorktrees, worktreeCwd } from './worktree.mjs';
+import { CwdLockError } from './cwd-lock.mjs';
 import { readHistoryRecord } from './history.mjs';
 import { createCheckpoint, restoreCheckpoint, listCheckpoints, getCheckpoint, removeCheckpoint, cleanupOldCheckpoints } from './checkpoints.mjs';
 import { createScheduleStore } from './schedules.mjs';
@@ -41,7 +42,7 @@ export function buildWorkflowStore(hub, { file, responseWaitMs } = {}) {
         if (matches.length !== 1) throw new Error(`cannot locate a unique workflow worktree for ${previous.branch}: ${previous.path}`);
         worktree = { ...previous, path: resolve(matches[0].path) };
       }
-      const cwd = worktree?.path ?? sourceCwd;
+      const cwd = worktree ? worktreeCwd(worktree) : sourceCwd;
       return hub.spawn({
         idempotency_key: spec.idempotency_key,
         task: spec.task,
@@ -129,7 +130,10 @@ export function registerExtraRoutes({ webServer, ctx, hub, ROUTE_BASE, requestRe
         if (suffix !== '' && !suffix.startsWith('/')) return sendJson(res, 404, { ok: false, error: 'not found' });
         const parts = suffix.split('/').filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
         try { await handler(req, res, parts, url); }
-        catch (err) { sendJson(res, 500, { ok: false, error: err?.message ?? String(err) }); }
+        catch (err) {
+          if (err instanceof CwdLockError) return sendJson(res, 409, { ok: false, error: err.message, rejected_by: 'cwd-lock', holder: err.holder });
+          sendJson(res, 500, { ok: false, error: err?.message ?? String(err) });
+        }
       },
     }));
   };

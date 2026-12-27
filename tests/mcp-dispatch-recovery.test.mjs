@@ -41,17 +41,22 @@ async function fixture(t, { managed = false, worktrees = false } = {}) {
     if (job && state.losePoll) return res.destroy();
     return job ? send({ job }) : send({ error: 'missing' }, 404);
   });
-  const client = new Client({ name: 'receipt-test', version: '1' });
+  let client;
   t.after(async () => {
-    await client.close();
+    await client?.close();
     server.close();
     rmSync(home, { recursive: true, force: true, maxRetries: 5 });
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  await client.connect(new StdioClientTransport({
-    command: process.execPath, args: [fileURLToPath(new URL('../src/server.mjs', import.meta.url))],
-    env: { ...env, DSHPLUGIN_ADAPTER_HUB: 'http://127.0.0.1:' + server.address().port },
-  }));
+  state.reconnect = async () => {
+    await client?.close();
+    client = new Client({ name: 'receipt-test', version: '1' });
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [fileURLToPath(new URL('../src/server.mjs', import.meta.url))],
+      env: { ...env, DSHPLUGIN_ADAPTER_HUB: 'http://127.0.0.1:' + server.address().port },
+    }));
+  };
+  await state.reconnect();
   state.initRepo = () => {
     const git = (...args) => execFileSync('git', args, { cwd, env: { ...process.env, ...env }, stdio: 'pipe' });
     git('init', '-q');
@@ -69,16 +74,20 @@ async function fixture(t, { managed = false, worktrees = false } = {}) {
 test('run and spawn recover accepted worktrees after a lost response, including an already completed job', async (t) => {
   const s = await fixture(t);
   s.initRepo();
+  const nested = join(s.cwd, '空目录');
+  mkdirSync(nested);
   s.post = (spec, res) => {
     writeFileSync(join(spec.cwd, 'partial.txt'), 'worker output');
     s.jobs.push({ ...spec, id: 'hub-' + spec.task, status: spec.task === 'run' ? 'done' : 'running', result: 'output' });
     res.destroy();
   };
   for (const task of ['run', 'spawn']) {
-    const job = await s.call('dsh_' + task + '_worker', { task, cwd: s.cwd, isolation: 'worktree' });
+    const cwd = task === 'run' ? s.cwd : nested;
+    const job = await s.call('dsh_' + task + '_worker', { task, cwd, isolation: 'worktree' });
     assert.equal(job.id, 'hub-' + task);
     assert.ok(job.idempotency_key);
-    assert.ok(existsSync(join(job.worktree.path, 'partial.txt')));
+    assert.equal(job.cwd, task === 'run' ? job.worktree.path : join(job.worktree.path, '空目录'));
+    assert.ok(existsSync(join(job.cwd, 'partial.txt')));
     assert.deepEqual(await s.locks(), task === 'run' ? [] : [job.id]);
   }
   assert.equal(s.posts.length, 2);
@@ -192,6 +201,40 @@ test('status finds the exact terminal continuation, ignoring previous children o
   const rows = await s.call('dsh_worker_status', { release_pending: unknown.idempotency_key });
   assert.equal(rows.some((r) => r.kind), false);
   assert.equal(rows.find((r) => r.idempotency_key === unknown.idempotency_key).id, 'hub-new');
+});
+
+test('a lost continuation can be looked up by key from a fresh MCP without repeating the turn', async t => {
+  const s = await fixture(t, { managed: true });
+  const parent = { id: 'hub-parent', status: 'done', cwd: s.cwd, idempotency_key: 'start' };
+  s.jobs.push(parent);
+  const args = { job_id: parent.id, text: 'add one row', idempotency_key: 'add-row' };
+  const resume = overrides => s.call('dsh_worker_continue', { ...args, ...overrides });
+  s.post = (spec, res) => {
+    s.jobs.push({ id: 'hub-next', cwd: s.cwd, status: 'running', continued_from: parent.id, idempotency_key: spec.idempotency_key });
+    s.listDown = true;
+    res.destroy();
+  };
+  const lost = await resume();
+  assert.equal(lost.status, 'unknown');
+  assert.equal(lost.idempotency_key, args.idempotency_key);
+  assert.equal((await resume()).status, 'unknown');
+  assert.match((await resume({ job_id: 'hub-other' })).error, /idempotency_key/);
+  await s.reconnect();
+  s.listDown = false;
+  const retry = await resume();
+  assert.equal(retry.id, 'hub-next');
+  assert.equal(retry.duplicate, true);
+  assert.match((await resume({ job_id: 'hub-other' })).error, /idempotency_key/);
+  assert.match((await resume({ idempotency_key: parent.idempotency_key })).error, /idempotency_key/);
+  assert.match((await s.call('dsh_spawn_worker', { task: 'new', cwd: s.cwd, idempotency_key: args.idempotency_key })).error, /idempotency_key/);
+  const dir = join(s.home, '.config', 'dsh-adapter');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'history.jsonl'), JSON.stringify({ ...s.jobs[1], status: 'done' }) + '\n');
+  s.jobs.length = 0; // both jobs left memory, only the continuation is retained
+  const archived = await resume();
+  assert.equal(archived.id, retry.id);
+  assert.equal(archived.from_history, true);
+  assert.equal(s.posts.length, 1);
 });
 
 test('managed Hub owns the lock, receives queue options and uses distinct keys for escalation and continuation', async (t) => {

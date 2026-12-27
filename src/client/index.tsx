@@ -10,7 +10,7 @@ import { DoctorPanel, updateState } from './doctor-panel';
 import { JobNotices, ProjectAttachment, canNotifyDesktop } from './job-feedback';
 import { S } from './styles';
 
-import { createJobPoll, reconcileGhosts, displayJobs, groupJobs, workspaceKey, basenameOf, abbrevPath, workspaceLocks, lockBadgeOf, statusInfoOf, ghostPidOf, procBadgeOf, dueProcProbes, budgetSummary, jobMetaChips, messageLedgerSummary, elapsedOf, formatElapsed, isQueued, isExecuting } from './jobs-view';
+import { createJobPoll, boardSnapshot, reconcileGhosts, displayJobs, groupJobs, workspaceKey, basenameOf, abbrevPath, workspaceLocks, lockBadgeOf, statusInfoOf, ghostPidOf, procBadgeOf, dueProcProbes, budgetSummary, jobMetaChips, messageLedgerSummary, elapsedOf, formatElapsed, isQueued, isExecuting } from './jobs-view';
 
 // Build-time snapshot of the worker-profile registry — the same descriptors
 // dsh_worker_config returns as worker_profiles (name / backend / label /
@@ -190,10 +190,10 @@ const COPY = {
     eventsTitle: '事件流', eventsEmpty: '还没有事件。', eventsOnlyHub: '只有 hub 任务有事件流。', eventsHint: '点击行展开事件流',
     eventsMeta: (j: any) => `${j.provider ?? '?'}/${j.model ?? '?'}${j.effort ? ' @' + j.effort : ''} · ${j.timeoutSeconds ? j.timeoutSeconds + 's 上限' : '无上限'}${j.staleSeconds != null ? ' · 静默 ' + j.staleSeconds + 's' : ''}`,
     eventText: '输出', eventTool: '工具', eventResult: '结果', eventStep: '步骤', eventEnd: '结束', eventApproval: '审批',
-    statusRunning: '运行中', statusStalled: '疑似卡住', statusNeedsInput: '需输入', statusDone: '完成', statusFailed: '失败', statusCancelled: '已取消', statusOrphaned: '失联',
+    statusRunning: '运行中', statusStalled: '疑似卡住', statusNeedsInput: '需输入', statusContinued: '已续接', statusDone: '完成', statusFailed: '失败', statusCancelled: '已取消', statusOrphaned: '失联',
     statusTitle: (s: string) => `状态：${s}`,
-    orphanWriterGone: (origin: string) => `所属实例已消失：写入该状态的进程（${origin}）已不存在，任务随它一起终止（最后状态 running）`,
-    orphanVanished: (ago: string) => `任务从状态源消失（最后状态 running，${ago} 前最后一次见到）。很可能随所属实例退出而死亡；如果它其实在两次刷新间正常结束了，可点 × 清除`,
+    orphanWriterGone: (origin: string) => `写入任务状态的进程（${origin}）已退出，暂时无法确认最终结果。`,
+    orphanVanished: (ago: string) => `上次收到任务状态是在 ${ago} 前，暂时无法确认最终结果。可点 × 清除此记录。`,
     orphanDismiss: '清除这条失联记录',
     elapsedFrozenTip: '失联计时已冻结，重连后继续计时',
     procAliveBadge: '进程仍在',
@@ -327,10 +327,10 @@ const COPY = {
     eventsTitle: 'Events', eventsEmpty: 'No events yet.', eventsOnlyHub: 'Only hub jobs expose an event stream.', eventsHint: 'Click a row to expand its event stream',
     eventsMeta: (j: any) => `${j.provider ?? '?'}/${j.model ?? '?'}${j.effort ? ' @' + j.effort : ''} · ${j.timeoutSeconds ? j.timeoutSeconds + 's cap' : 'no cap'}${j.staleSeconds != null ? ' · quiet ' + j.staleSeconds + 's' : ''}`,
     eventText: 'text', eventTool: 'tool', eventResult: 'result', eventStep: 'step', eventEnd: 'end', eventApproval: 'approval',
-    statusRunning: 'running', statusStalled: 'stalled', statusNeedsInput: 'needs input', statusDone: 'done', statusFailed: 'failed', statusCancelled: 'cancelled', statusOrphaned: 'orphaned',
+    statusRunning: 'running', statusStalled: 'stalled', statusNeedsInput: 'needs input', statusContinued: 'continued', statusDone: 'done', statusFailed: 'failed', statusCancelled: 'cancelled', statusOrphaned: 'orphaned',
     statusTitle: (s: string) => `status: ${s}`,
-    orphanWriterGone: (origin: string) => `Owning instance gone: the process that wrote this status (${origin}) no longer exists — the job died with it (last status: running)`,
-    orphanVanished: (ago: string) => `Vanished from the status feed while running (last seen ${ago} ago). Likely died with its owning instance; if it actually finished between refreshes, dismiss it with ×`,
+    orphanWriterGone: (origin: string) => `The process reporting this job (${origin}) exited. The final outcome is unknown.`,
+    orphanVanished: (ago: string) => `Last seen ${ago} ago. The final outcome is unknown. Dismiss with ×.`,
     orphanDismiss: 'Dismiss this orphaned record',
     elapsedFrozenTip: 'Elapsed time is frozen while disconnected and resumes on reconnect',
     procAliveBadge: 'process still alive',
@@ -709,7 +709,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
   const jobsPoll = useMemo(() => createJobPoll(async (signal) => {
     const j = await get(JOB_SUMMARY, signal);
     if (!j.ok) throw new Error(j.error ?? copy.emptyResponse('/jobs', j.status ?? 0));
-    return j.jobs ?? [];
+    return boardSnapshot(j.jobs ?? [], ghostsRef.current, async id => (await get(`/jobs/${encodeURIComponent(id)}`, signal)).job);
   }, (rows) => {
     setJobsError('');
     mergeJobs(rows);

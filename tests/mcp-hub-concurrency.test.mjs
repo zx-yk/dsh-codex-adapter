@@ -133,7 +133,8 @@ test('two MCP processes share one Hub job per key and respect the Hub workspace 
   const spawn = 'dsh_spawn_worker';
   const status = 'dsh_worker_status';
   const result = 'dsh_worker_result';
-  const isolated = { task: 'first', cwd, isolation: 'worktree', idempotency_key: 'one' };
+  const isolated = { task: 'first', cwd: join(cwd, 'module'), isolation: 'worktree', idempotency_key: 'one' };
+  mkdirSync(isolated.cwd);
 
   const refused = await Promise.all([a(spawn, isolated), b(spawn, isolated)]);
   for (const rejection of refused) assert.match(rejection.error, /loader rejected/);
@@ -153,12 +154,25 @@ test('two MCP processes share one Hub job per key and respect the Hub workspace 
   assert.equal(jobs.filter(job => job.duplicate).length, 9);
   assert.equal(checkouts(), 1);
   assert.ok(jobs.every((j) => j.id === first.id && j.cwd === first.cwd));
+  assert.equal(first.cwd, join(first.worktree.path, 'module'));
   assert.equal(runs.length, 1);
   assert.deepEqual(branches(), [first.worktree.branch]);
   assert.equal(worktrees().length, 1);
   assert.ok(existsSync(first.worktree.path));
   assert.deepEqual(locks(), [first.id]);
   assert.equal((await b(status)).filter((row) => !row.kind).length, 1);
+  // A second MCP cannot delete or roll back the running worker's checkout.
+  const { path, branch, repository_root } = first.worktree;
+  const tree = { action: 'remove', path, branch, repository_root };
+  const checkpoint = await b('dsh_checkpoint_create', { cwd: first.worktree.path });
+  assert.ok(checkpoint.id);
+  const removal = await b('dsh_worker_worktree', tree);
+  const restore = await b('dsh_checkpoint_restore', { checkpoint_id: checkpoint.id });
+  for (const response of [removal, restore]) {
+    assert.equal(response.rejected_by, 'cwd-lock', JSON.stringify(response));
+    assert.equal(response.holder.jobId, first.id);
+  }
+  assert.ok(existsSync(first.worktree.path));
   // Exercise both sides of the HTTP boundary. Neither insert may wake the driver.
   for (const position of ['back', 'front']) {
     const receipt = await b('dsh_worker_message', {
@@ -182,6 +196,8 @@ test('two MCP processes share one Hub job per key and respect the Hub workspace 
   assert.equal(recovered.duplicate, true);
   assert.equal(recovered.status, 'done');
   assert.equal(recovered.result, '');
+  assert.equal((await b('dsh_checkpoint_restore', { checkpoint_id: checkpoint.id })).restored, true);
+  assert.equal((await b('dsh_worker_worktree', tree)).branch_deleted, true);
 
   // A lost reply on a new shared workspace must not submit another job.
   dropReply = true;

@@ -12,7 +12,7 @@ import { homedir } from 'node:os';
 import { isAbsoluteCwd, canonicalCwd } from '../paths.mjs';
 import { acquireCwdLock, CwdLockError, cwdOverlaps, hubViewTerminal, normalizeCwd } from '../cwd-lock.mjs';
 import { activeJob, createShardWriter, readMergedStatus } from '../status-shard.mjs';
-import { createWorktree, removeWorktree } from '../worktree.mjs';
+import { createWorktree, discardWorktree, worktreeCwd } from '../worktree.mjs';
 import { procAlive, killWorkerProcess, parsePid, ProcKillRefused } from '../proc-kill.mjs';
 import { installWorkerQuestionHandoff } from '../worker-question.mjs';
 import { appendHistory, archivedJob, backfillHistory, readHistory, readHistoryByKey, readHistoryIds, readHistoryRecord, updateSessionProject } from '../history.mjs';
@@ -418,7 +418,9 @@ export class WorkerRegistry {
       // as terminal released the cwd lock while a live session still held the
       // tree (measured: hubViewTerminal() === true with the handle warm).
       workspaceHeld: job.workspaceHeld === true,
+      holds_lock: job.manageLock ? !!job.releaseLock : !job.sharedReader && !job.queued && !hubViewTerminal(job),
       continued_from: job.continued_from ?? null,
+      ...(job.continued_by && { continued_by: job.continued_by }),
       failure_kind: job.failureKind ?? null,
       messages: job.messages ?? { delivered: 0, pending: 0, refused: 0 },
       message_log: (job.messageLog ?? []).slice(-20),
@@ -744,10 +746,22 @@ export class WorkerRegistry {
     return job;
   }
 
+  // The live and saved indexes share one key space. A continuation is a
+  // retry only for the same parent. Only ordinary dispatches use starting.
+  priorDispatch(key, previousId = null) {
+    if (key === undefined) return;
+    if (typeof key !== 'string' || key.trim() === '' || key.length > 200) throw new Error('idempotency_key must be a non-empty string up to 200 chars');
+    const job = this.jobs.get(this.idempotency.get(key)) ?? archivedJob(readHistoryByKey(key));
+    if ((job && (job.continued_from ?? null) !== previousId) || (previousId && this.starting.has(key))) {
+      throw Object.assign(new Error('idempotency_key belongs to another dispatch'), { status: 409 });
+    }
+    return job;
+  }
+
   async spawn(payload, onRegistered) {
     const key = payload.idempotency_key;
     if (key === undefined) return this.startJob(payload, onRegistered);
-    const prior = this.jobs.get(this.idempotency.get(key)) ?? archivedJob(readHistoryByKey(key));
+    const prior = this.priorDispatch(key);
     if (prior) return prior;
     if (this.starting.has(key)) return this.starting.get(key);
     const start = this.startJob(payload, onRegistered);
@@ -784,9 +798,6 @@ export class WorkerRegistry {
     // the caller actually asked for the read-only reviewer role.
     if (allowConcurrentCwd && role !== 'reviewer') {
       throw new Error('allow_concurrent_cwd requires role=reviewer (concurrent writers corrupt one workspace); pass role: "reviewer" or drop allow_concurrent_cwd');
-    }
-    if (idempotencyKey !== undefined) {
-      if (typeof idempotencyKey !== 'string' || idempotencyKey.trim() === '' || idempotencyKey.length > 200) throw new Error('idempotency_key must be a non-empty string up to 200 chars');
     }
     // An explicit {provider, model} from the caller wins (the MCP process owns
     // session-level overrides, exactly as it does for presets); otherwise the
@@ -840,7 +851,7 @@ export class WorkerRegistry {
     if (createCheckout) {
       try { worktree = await createWorktree({ cwd }); }
       catch (err) { throw Object.assign(err, { rejected_by: 'isolation' }); }
-      cwd = worktree.path;
+      cwd = worktreeCwd(worktree);
     }
     const cwdPath = canonicalCwd(cwd);
     const id = `hub-${this.nextId++}-${process.pid.toString(36)}-${Date.now().toString(36)}`;
@@ -867,7 +878,7 @@ export class WorkerRegistry {
       this.register(job, queueIfBusy ?? (manageLock && cfg.queue_if_busy === true), onRegistered);
     } catch (err) {
       job.releaseLock?.();
-      if (createCheckout) removeWorktree(worktree);
+      if (createCheckout) discardWorktree(worktree);
       throw err;
     }
 
@@ -1021,12 +1032,15 @@ export class WorkerRegistry {
         job.reasonDetail = event.data?.reason;
         break;
       case 'workspace/changes': {
-        // The host workspaceChanges service keeps the summary on the Host,
-        // keyed by the session event's sequence number.
+        // DSH emits the event synchronously inside append(), then indexes
+        // the summary under the returned sequence. Keep the original job.
         const seq = Number.isFinite(event.seq) ? event.seq : job.eventSeq;
-        let summary = null;
-        try { summary = this.ctx.get?.('workspaceChanges')?.summary?.(sessionId, seq) ?? null; } catch { /* service error */ }
-        if (summary) { job.changedFiles = summary; job.changesSeq = seq; }
+        queueMicrotask(() => {
+          try {
+            const summary = this.ctx.get?.('workspaceChanges')?.summary?.(sessionId, seq);
+            if (summary) { job.changedFiles = summary; job.changesSeq = seq; }
+          } catch { /* optional host service */ }
+        });
         break;
       }
       case 'user/message': {
@@ -1356,7 +1370,7 @@ export class WorkerRegistry {
 
   /** Continue a settled hub job in the same worker session. */
   async continueJob(id, text, { timeout_seconds, manage_lock, idempotency_key } = {}) {
-    const existing = this.jobs.get(this.idempotency.get(idempotency_key)) ?? archivedJob(readHistoryByKey(idempotency_key));
+    const existing = this.priorDispatch(idempotency_key, id);
     if (existing) return existing;
     let previous = this.jobs.get(id);
     if (!previous) {
@@ -1400,6 +1414,7 @@ export class WorkerRegistry {
     // flag after we move a warm handle to its successor.
     job.workspaceHeld = true;
     previous.workspaceHeld = false;
+    if (job.releaseLock) previous.releaseLock = undefined; // the new claim replaced this handle
     const oldHandle = previous.handle;
     if (previous._idleTimer) { clearTimeout(previous._idleTimer); previous._idleTimer = undefined; }
     previous.handle = null;
@@ -1481,6 +1496,8 @@ export class WorkerRegistry {
       job.currentTool = null;
       delete job.lease;
       previous.continueOpen = false;
+      // Retire only this question from the inbox. Its original outcome stays in history.
+      if (previous.status === 'needs_input' && job.status === 'done') previous.continued_by = job.id;
       if (job.manageLock && job.status !== 'cancelled' && !job.disposing) job.workspaceHeld = false;
       this.scheduleIdleRelease(job);
       this.workspaceChanged(job);
@@ -2220,7 +2237,7 @@ export async function apply(ctx) {
               return sendJson(res, 200, { ok: true, job });
             } catch (err) {
               const registered = hub.idempotency.has(payload?.idempotency_key);
-              const status = registered ? 500 : (err.status ?? 400);
+              const status = err.status ?? (registered ? 500 : 400);
               return sendJson(res, status, { ok: false, error: err.message, rejected_by: err.rejected_by,
                 ...(err.holder ? { rejected_by: 'cwd-lock', holder: { jobId: err.holder } } : {}) });
             }
@@ -2325,10 +2342,12 @@ export async function apply(ctx) {
             const text = typeof body?.text === 'string' ? body.text : '';
             if (!text.trim()) return sendJson(res, 400, { ok: false, error: 'text is required' });
             try {
-              const job = await hub.continueJob(parts[0], text, body);
-              return sendJson(res, 200, { ok: true, job: hub.view(job) });
+              const duplicate = hub.idempotency.has(body.idempotency_key);
+              const job = hub.view(await hub.continueJob(parts[0], text, body));
+              if (duplicate) job.duplicate = true;
+              return sendJson(res, 200, { ok: true, job });
             } catch (err) {
-              const status = hub.idempotency.has(body.idempotency_key) ? 500 : (err.message.startsWith('no such job') ? 404 : 409);
+              const status = err.status ?? (hub.idempotency.has(body.idempotency_key) ? 500 : (err.message.startsWith('no such job') ? 404 : 409));
               return sendJson(res, status, { ok: false, error: err.message });
             }
           }

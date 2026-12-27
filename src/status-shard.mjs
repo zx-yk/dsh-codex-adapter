@@ -14,7 +14,7 @@ export const SHARD_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** Rows that still need work, an answer or a workspace handoff. */
 export function activeJob(job) {
-  return job.status === 'running' || job.status === 'needs_input' || job.queued === true
+  return job.status === 'running' || (job.status === 'needs_input' && !job.continued_by) || job.queued === true
     || job.disposing === true || job.workspaceHeld === true;
 }
 

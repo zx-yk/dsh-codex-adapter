@@ -31,6 +31,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { randomBytes } from 'node:crypto';
+import { withGitWorkspaceLock } from './cwd-lock.mjs';
 
 const GIT_TIMEOUT_MS = 60_000;
 const DEFAULT_DIR = join(homedir(), '.config', 'dsh-adapter', 'checkpoints');
@@ -195,7 +196,11 @@ export function createCheckpoint({ cwd, jobId, dir } = {}) {
 export function restoreCheckpoint(id, { dir, force = false } = {}) {
   const record = readRecord(assertId(id), dir);
   if (!record) throw new Error(`checkpoint not found: ${id}`);
-  const cwd = record.cwd;
+  return withGitWorkspaceLock(record.cwd, 'checkpoint-restore', () => restoreSnapshot(record, force));
+}
+
+function restoreSnapshot(record, force) {
+  const { cwd, id } = record;
   if (!existsSync(cwd)) throw new Error(`cannot restore checkpoint ${id}: ${cwd} no longer exists`);
   let inside = '';
   try { inside = git(['rev-parse', '--is-inside-work-tree'], cwd); } catch {}

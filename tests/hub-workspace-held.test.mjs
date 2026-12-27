@@ -8,8 +8,18 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { WorkerRegistry } from '../src/hub/index.mjs';
-import { hubViewTerminal } from '../src/cwd-lock.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const home = mkdtempSync(join(tmpdir(), 'adapter-board-'));
+process.env.HOME = process.env.USERPROFILE = home;
+process.env.DSH_ADAPTER_LOCK_DIR = join(home, 'locks');
+test.after(() => rmSync(home, { recursive: true, force: true }));
+const { WorkerRegistry } = await import('../src/hub/index.mjs');
+const { hubViewTerminal } = await import('../src/cwd-lock.mjs');
+const { activeJob } = await import('../src/status-shard.mjs');
+const { readHistory, readHistoryRecord } = await import('../src/history.mjs');
 
 const shard = { publish() {}, writer: 'test' };
 
@@ -53,6 +63,7 @@ test('a warm-session cancel keeps the workspace claimed (lock not released)', as
   await r.cancel(job.id);
   assert.equal(job.status, 'cancelled');
   assert.equal(job.workspaceHeld, true, 'the warm handle still owns the workspace');
+  assert.equal(r.view(job).holds_lock, true);
   assert.equal(hubViewTerminal(r.view(job)), false, 'a claimed workspace is never terminal, so the lock survives');
 });
 
@@ -64,8 +75,74 @@ test('releasing the warm handle drops the claim so the lock can be freed', async
   assert.equal(job.workspaceHeld, true);
   r.releaseIdle(job);
   assert.equal(job.workspaceHeld, false, 'releaseIdle must drop the claim');
+  assert.equal(r.view(job).holds_lock, false);
   assert.equal(job.handle, null);
   assert.equal(hubViewTerminal(r.view(job)), true, 'with no handle and no claim the job is terminal');
+});
+
+test('shared readers and queued writers do not own a lock in the board summary', () => {
+  const r = registry();
+  const { job } = runningJob('hub-writer');
+  const holds = fields => r.view({ ...job, ...fields }, false, true).holds_lock;
+  assert.equal(holds({}), true);
+  assert.equal(holds({ sharedReader: true }), false);
+  assert.equal(holds({ queued: true }), false);
+  assert.equal(holds({ status: 'needs_input', disposing: true }), true);
+});
+
+test('a managed lock follows the actual handoff and remains visible until release', async t => {
+  const r = registry();
+  t.after(() => r.dispose());
+  const { job } = runningJob('hub-managed');
+  Object.assign(job, { cwd: home, manageLock: true });
+  job.handle.agent.followup = () => r.trackEvent(job.sessionId, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+  r.register(job);
+  await r.cancel(job.id);
+  assert.equal(r.view(job).holds_lock, true);
+  r.ctx.sessions.flush = () => {
+    const next = r.sessionJobs.get(job.sessionId);
+    assert.equal(next.status, 'done');
+    assert.equal(r.view(next).holds_lock, true);
+    assert.equal(r.view(job).holds_lock, false);
+  };
+  const next = await r.continueJob(job.id, 'continue');
+  await next.promise;
+  assert.equal(next.error, null);
+  assert.equal(r.view(next).holds_lock, false);
+});
+
+test('only a completed continuation retires its direct parent from active jobs and preserves the original question', async t => {
+  const r = registry();
+  t.after(() => r.dispose());
+  const ask = id => {
+    const { job } = runningJob(id);
+    Object.assign(job, { status: 'needs_input', questions: [{ question: 'Which label?' }], endedAt: new Date().toISOString(), handle: null });
+    r.jobs.set(id, job);
+    return job;
+  };
+  const first = ask('hub-question'), other = ask('hub-other');
+  const failed = await r.continueJob(first.id, 'try to resume');
+  await failed.promise;
+  assert.equal(failed.status, 'failed');
+  assert.equal(activeJob(first), true);
+  r.ctx.agents = { async resume({ resumeSessionId }) {
+    const { handle } = runningJob('resumed').job;
+    handle.agent.followup = () => r.trackEvent(resumeSessionId, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+    return handle;
+  } };
+  const done = await r.continueJob(first.id, 'blue', { manage_lock: true });
+  await done.promise;
+  assert.equal(done.status, 'done');
+  assert.deepEqual([...r.jobs.values()].filter(activeJob).map(j => j.id), [other.id]);
+  assert.equal(activeJob(r.view(first)), false);
+  assert.equal(r.view(first).continued_by, done.id);
+  assert.equal(readHistoryRecord(first.id).continued_by, done.id);
+  const restarted = await import('../src/history.mjs?board-restart');
+  assert.equal(restarted.readHistoryRecord(first.id).continued_by, done.id);
+  assert.equal(activeJob(restarted.readHistoryRecord(other.id)), true);
+  const [original] = readHistory({ sessionId: first.sessionId }).records;
+  assert.equal(original.status, 'needs_input');
+  assert.deepEqual(original.questions, first.questions);
 });
 
 test('a continuation re-claims the workspace it is about to write', async () => {
