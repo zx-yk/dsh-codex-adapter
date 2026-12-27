@@ -54,13 +54,13 @@ test('a webServer host IP is never reported as a host version', () => {
   assert.equal(hostVersionFromContext(ctx), null);
 });
 
-test('all 0.3.x releases are supported and 0.4.0+ is untested', () => {
-  for (const version of ['0.3.0', '0.3.1', '0.3.9']) {
+test('DSH includes prereleases within the host range starting at 0.4.0-rc.1 for 0.4.x', () => {
+  for (const version of ['0.3.0-rc.5', '0.3.0', '0.3.1', '0.3.9', '0.4.0-rc.1', '0.4.0-rc.10', '0.4.0', '0.4.1-rc.1', '0.4.9']) {
     const c = hostCompatibility(version);
     assert.equal(c.status, 'supported', version);
-    assert.equal(c.max_exclusive, '0.4.0');
+    assert.equal(c.max_exclusive, '0.5.0');
   }
-  for (const version of ['0.4.0-rc.1', '0.4.0']) {
+  for (const version of ['0.4.0-alpha.1', '0.4.0-rc.0', '0.5.0-rc.1', '0.5.0']) {
     assert.equal(hostCompatibility(version).status, 'untested', version);
   }
 });
