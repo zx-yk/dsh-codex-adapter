@@ -212,7 +212,7 @@ const COPY = {
     quietTip: (tool: string) => `超过 120 秒没有新事件${tool ? `（最后工具：${tool}）` : ''}；无进度超过 stall_timeout_seconds 后会被自动判为失败`,
     jobMetaTitle: '任务元数据', budgetLabel: '预算', roleLabel: '角色', worktreeLabel: '工作树', changedLabel: '变更文件', ledgerLabel: '消息投递',
     col: { id: 'ID', source: '来源', tier: '档位', status: '状态', progress: '进度', tokens: 'Token ⇅', task: '任务名称' },
-    metaRole: '角色', metaBudget: '预算', metaWorktree: 'worktree', metaChanged: '改动文件', metaMessages: '消息台账',
+    metaRole: '角色', metaBudget: '预算', metaWorktree: '工作树', metaChanged: '改动文件', metaMessages: '消息台账',
     working: '处理中…',
     tips: {
       claude: {
@@ -1107,7 +1107,7 @@ function WorkersPanel({ ctx }: { ctx: any }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
             <div style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.45, fontSize: 12.5 }}>
               {job.title || job.task}
-              {jobMetaChips(job).map((c: string) => <span key={c} style={{ marginLeft: 6, fontSize: 10.5, opacity: 0.6 }}>{c}</span>)}
+              {jobMetaChips(job, locale).map((c: string) => <span key={c} style={{ marginLeft: 6, fontSize: 10.5, opacity: 0.6 }}> {c}</span>)}
               {isQueued(job) && <div style={{ ...S.muted, whiteSpace: 'normal' }}>{copy.queueWait(job.waiting_for)}</div>}
               {!ghostRow && job.project && (
                 <div style={S.truncate}>

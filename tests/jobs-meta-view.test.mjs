@@ -36,7 +36,11 @@ test('jobMetaChips surfaces reviewer, worktree branch and changed-file count', (
   assert.deepEqual(view.jobMetaChips({ changed_files: { files: [{ path: 'a' }, { path: 'b' }] } }), ['2 files']);
   assert.deepEqual(
     view.jobMetaChips({ role: 'reviewer', worktree: { branch: 'dsh/x' }, changed_files: { files: [{ path: 'a' }] } }),
-    ['reviewer', 'wt:dsh/x', '1 files'],
+    ['reviewer', 'wt:dsh/x', '1 file'],
+  );
+  assert.deepEqual(
+    view.jobMetaChips({ role: 'reviewer', worktree: { branch: 'dsh/x' }, changed_files: { files: [{ path: 'a' }] } }, 'zh'),
+    ['只读复查', '工作树 dsh/x', '1 个文件'],
   );
 });
 

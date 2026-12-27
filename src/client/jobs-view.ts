@@ -622,12 +622,14 @@ export function budgetSummary(budget: any): string {
   return parts.join(" · ");
 }
 
-/** "role · worktree branch" chips for a job row, joined by " · ". */
-export function jobMetaChips(job: any): string[] {
+/** Short labels next to a job title. */
+export function jobMetaChips(job: any, locale = 'en'): string[] {
   const chips: string[] = [];
-  if (job?.role === "reviewer") chips.push("reviewer");
-  if (job?.worktree?.branch) chips.push("wt:" + String(job.worktree.branch));
-  if (job?.changed_files?.files?.length) chips.push(`${job.changed_files.files.length} files`);
+  const zh = locale === 'zh';
+  if (job?.role === 'reviewer') chips.push(zh ? '只读复查' : 'reviewer');
+  if (job?.worktree?.branch) chips.push((zh ? '工作树 ' : 'wt:') + job.worktree.branch);
+  const count = changedFileCount(job);
+  if (count) chips.push(zh ? `${count} 个文件` : `${count} ${count === 1 ? 'file' : 'files'}`);
   return chips;
 }
 
