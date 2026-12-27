@@ -100,9 +100,12 @@ so existing behaviour is unchanged.
 
 ## Dispatch idempotency
 
-Both dispatch tools accept `idempotency_key`. A retry carrying the same key
-returns the original job (`duplicate: true`) instead of starting a second
-writer in the workspace. Reuse a key only for the same logical request.
+`dsh_spawn_worker`, `dsh_run_worker` and `dsh_worker_continue` accept
+`idempotency_key`. Reuse the key for the same request. For a continuation
+also keep the original `job_id`, including after switching MCP clients.
+A retry returns the existing job (`duplicate: true`). A key associated with
+another parent or a different operation conflicts. Give each new instruction
+its own key. If omitted, a continuation gets a fresh key.
 The Hub checks its live jobs and retained terminal history. A completed
 job can therefore be found after a restart. The history holds up to 2,000
 records and 8 MiB. A request whose history has expired can run again.
@@ -126,6 +129,13 @@ may lack the request identifier needed to reconcile a continuation.
   and waiting-for-input jobs without the event logs. It also returns
   workspace locks, pending requests and newly recovered receipts. Omit
   the option for the full list, or use `dsh_worker_log` for one job's events.
+  A successful direct continuation retires the prior question from active
+  results and reminders. Its original `needs_input` record stays in history.
+- The panel checks a missing job by ID before marking it disconnected.
+  This can recover a completed job from history after a restart.
+- `dsh_worker_diff` reads the host's latest file summary for the job.
+  Supply a zero-based file index while the host still has its diff.
+  Saved history contains the summary only.
 - `dsh_worker_history` accepts an exact `idempotency_key` and a `project_id`
   from `stats.byProject`. The `project` filter still matches a display name.
   The same shared project can contain tasks that ran in different directories.
@@ -144,6 +154,11 @@ Workflow steps wait. Schedules, event hooks, continuations, standalone workers
 and CLI workers report a conflict immediately. The queue lives in the Hub
 process. A client disconnect leaves it running. Restarting the Hub ends it.
 
+Restoring a checkpoint and removing a worktree take a short write lock on
+the target. A conflict reports the holder. Checkpoint `force` affects HEAD
+handling only. Jobs started by an event hook do not trigger further hooks.
+Use a workflow for a sequence of dependent steps.
+
 ## Workflow progress
 
 Start, approve and resume return a snapshot after a short wait. Poll
@@ -157,6 +172,9 @@ interrupted. A one-shot schedule records its trigger separately, so an
 interruption during the next schedule cannot re-arm a completed one.
 
 An isolated step reports the branch and checkout in its `worktree` field.
+For a dispatch from a subdirectory, `worktree.subdir` is the relative
+directory under `worktree.path`. The worker starts there. The new checkout
+contains the committed files at the base revision.
 A retry follows the original branch after a move. An ambiguous or missing
 checkout stops the retry and preserves the previous edits.
 

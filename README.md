@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.41</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
+  <sub>npm: <code>@zoraxylia/dsh-codex-adapter</code> &middot; 当前版本 <code data-adapter-version>0.2.42</code> &middot; 需要 DSH <code>0.2.2-rc.1+</code>（hub 模式）</sub>
 </p>
 
 <p align="center">
@@ -165,7 +165,7 @@ spawn ds-pro 审查 db/migrations 下的迁移并列出风险
 | `dsh_worker_inbox` | 查看运行中 worker 的待处理 inbox，撤回、修改或清空尚未被取用的消息 |
 | `dsh_worker_history` | 查询持久化的历史任务记录（支持过滤、分页与统计） |
 | `dsh_worker_worktree` | 列出仓库的 git worktree，或删除一个隔离派发创建的 worktree/分支 |
-| `dsh_worker_continue` | 在同一个会话里继续一个已结束的 worker |
+| `dsh_worker_continue` | 在原会话中继续已结束的任务。重试同一次续接时传入相同的 `job_id` 和 `idempotency_key` |
 | `dsh_worker_cancel` | 取消任务并释放锁 |
 | `dsh_worker_config` | 读取或修改会话级档位/模式/路由/策略 |
 | `dsh_worker_probe` | 用极小的请求测试某个 provider/model |
@@ -197,7 +197,7 @@ spawn ds-pro 审查 db/migrations 下的迁移并列出风险
 | `dsh_memory_save` | 保存或更新记忆/技能条目（kind=memory 或 skill） |
 | `dsh_memory_list` | 列出或搜索记忆与技能条目 |
 | `dsh_memory_remove` | 删除一条记忆/技能条目 |
-| `dsh_hook_save` | 保存或更新事件钩子（job 结束时自动派发后续任务） |
+| `dsh_hook_save` | 保存或更新事件钩子。自动派出的后续任务不会再触发钩子 |
 | `dsh_hook_list` | 列出事件钩子及其最近运行状态 |
 | `dsh_hook_remove` | 删除事件钩子 |
 | `dsh_hook_toggle` | 启用或停用事件钩子 |
@@ -252,9 +252,11 @@ DSH 的聊天模型是纯文本的，桥接让它们在不离开 harness 的前�
 
 ## 任务、历史与护栏
 
-- **实时看板**按工作目录显示运行进度、排队位置和等待中的作业。展开任务可查看事件。开启桌面提醒需设备已授权，提醒在面板加载期间生效。
+- **实时看板**按工作目录显示运行进度、实际占用者和排队位置。待回答的任务续接成功后，原问题退出在办列表，历史仍保留。重新打开面板时，缓存中的任务若从实时列表消失，会先按任务编号查一次历史再判断是否失联。
+- **文件变更**可用 `dsh_worker_diff` 查看宿主记录的文件列表和增删行数，再传 `index` 查看单个文件的差异。历史保留摘要，具体差异依赖宿主仍保留对应记录。
 - **历史记录**支持按项目、目录、模型、日期、状态或关键词筛选。点击统计项可查看对应任务。会话明细保留首单、纠偏和续接关系。历史文件 `~/.config/dsh-adapter/history.jsonl` 最多保留 2,000 条或 8 MiB，达到任一上限就从最旧记录开始裁剪。
-- **派单恢复**会在回执丢失时核对请求标识。遇到待核对状态，先用 `dsh_worker_status` 查原任务。项目关联失败可从面板或历史重试，原任务不会重跑。
+- **派单与续接**都支持 `idempotency_key`。回执丢失时，先用 `dsh_worker_status` 核对在办和待确认请求，再按原编号查历史。重试同一次续接时保留原任务编号和请求编号。确实要再执行一次时换新请求编号。项目关联失败可从面板或历史重试，原任务不会重跑。
+- **隔离工作树**保留仓库内的相对目录。例如从 `packages/app` 派单，任务会在新工作树的 `packages/app` 下启动，`worktree.path` 仍指向根目录。恢复检查点或移除工作树时，若目标目录与正在写入的任务重叠，会返回占用者，等释放后再操作。
 - **工作流**按依赖依次执行，长任务返回运行编号后使用 `dsh_workflow_status` 跟踪。隔离步骤在自己的 Git 工作树中执行，恢复时核对已有作业。
 - **环境诊断**列出安装版本、运行中的 Hub、已报告版本的 MCP 进程、npm 最新版与宿主模型目录。更新插件后重启 DSH 和 MCP。
 - **并行派单**以实际工作目录为准。新版 Hub 默认让同目录或父子目录的后续写入排队，执行超时从开始运行时计算。传入 `queue_if_busy: false` 可立即获知占用者。只有 `role: "reviewer"` 允许显式开启 `allow_concurrent_cwd: true`。嵌套派单默认限制为 3 层。
