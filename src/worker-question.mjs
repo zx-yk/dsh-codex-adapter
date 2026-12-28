@@ -1,6 +1,6 @@
 /** Stop an unattended worker and hand its unresolved request back to its caller. */
 export function installWorkerQuestionHandoff(agentCtx, job, publish, currentJob) {
-  agentCtx.on('user-questions/request', (request) => {
+  return agentCtx.on('user-questions/request', (request) => {
     const target = typeof currentJob === 'function' ? (currentJob() ?? job) : job;
     const questions = Array.isArray(request?.questions) ? request.questions.slice(0, 16).map(q => ({
       id: String(q.id ?? '').slice(0, 200),

@@ -181,6 +181,42 @@ function isMissingSessionError(err) {
   return /session\b.*\bnot found|no such session/i.test(String(err.message ?? err));
 }
 
+// Opening a conversation in DSH keeps its writer alive even between turns.
+// Only the desktop can move that writer or release its session.
+function desktopAgentFor(ctx, { sessionId, cwd }) {
+  const agent = ctx.agents?.get?.(sessionId);
+  if (!agent) return;
+  const conflict = reason => Object.assign(new Error(`DSH session ${sessionId} ${reason}; no message sent`), { status: 409 });
+  if (agent.session.header?.origin === 'subagent') throw conflict('belongs to a DSH subagent');
+  // Settings notices in nextStep are context, not pending user prompts.
+  if (agent.status !== 'idle' || agent.inbox.nextTurn.length || agent.inbox.nextStep.some(m => m.source.kind === 'user')) {
+    throw conflict('is busy or has pending input in the desktop');
+  }
+  const actual = agent.ctx.get('workingDirectory')?.get(agent.session) ?? agent.session.header.cwd;
+  if (!actual || normalizeCwd(actual) !== normalizeCwd(cwd)) {
+    throw conflict(`is open in ${actual ?? 'an unknown directory'} instead of ${cwd}`);
+  }
+  return agent;
+}
+
+const REVIEWER_TOOLS = { deny: ['write', 'edit', 'apply_patch', 'str_replace_editor'] };
+const sentByAdapter = message => message.source?.kind === 'dsh-adapter-orchestrator';
+
+// A borrowed inbox also contains desktop input and host notifications. Expose
+// only our messages and deliberately omit clear(), which empties both queues.
+function workerInbox(job) {
+  const inbox = job.handle?.agent?.inbox;
+  if (!job.handle?.borrowed) return inbox;
+  const nextStep = inbox.nextStep.filter(sentByAdapter);
+  const nextTurn = inbox.nextTurn.filter(sentByAdapter);
+  const owns = id => nextStep.some(m => m.id === id) || nextTurn.some(m => m.id === id);
+  return {
+    nextStep, nextTurn,
+    remove: id => owns(id) && inbox.remove(id),
+    replace: (id, message) => owns(id) && inbox.replace(id, message),
+  };
+}
+
 // A hub process can run for weeks. Keep completed jobs long enough for the
 // UI/result calls to read them, then drop them: each job retains its event
 // ring, final text and (until settle) the runtime handle, so an unbounded map
@@ -333,7 +369,7 @@ export class WorkerRegistry {
     }
     try {
       if (typeof agentCtx?.tools?.restrict === 'function') {
-        agentCtx.tools.restrict({ deny: ['write', 'edit', 'apply_patch', 'str_replace_editor'] });
+        agentCtx.tools.restrict(REVIEWER_TOOLS);
       }
     } catch (err) {
       this.ctx.logger?.warn?.(`dsh-adapter: reviewer tool restriction not applied: ${err?.message ?? err}`);
@@ -360,9 +396,11 @@ export class WorkerRegistry {
       this.noteMessage(target, message, status);
       this.publish();
     };
-    try { agentCtx.on('agent/inbox/inserted', ({ message }) => mark(message, 'queued')); } catch { /* older host */ }
-    try { agentCtx.on('agent/inbox/claimed', ({ message }) => mark(message, 'claimed')); } catch { /* older host */ }
-    try { agentCtx.on('agent/inbox/discarded', ({ message }) => mark(message, 'discarded')); } catch { /* older host */ }
+    const off = [];
+    for (const [event, status] of [['inserted', 'queued'], ['claimed', 'claimed'], ['discarded', 'discarded']]) {
+      try { off.push(agentCtx.on(`agent/inbox/${event}`, ({ message }) => mark(message, status))); } catch { /* older host */ }
+    }
+    return off;
   }
 
   /**
@@ -392,7 +430,9 @@ export class WorkerRegistry {
         await Promise.all(barriers);
         if (job.status !== 'running') return;
       }
-      await handle.agent.whenIdle();
+      // After an interrupt the corrected turn can also have a desktop
+      // prompt behind it. Stop at our own turn boundary in that case.
+      await (handle.borrowed ? handle.waitForTurn() : handle.agent.whenIdle());
     }
   }
 
@@ -1123,6 +1163,12 @@ export class WorkerRegistry {
     const message = Object.freeze({ ...userMessage(String(text)), ...(clientMessageId === undefined ? {} : { id: clientMessageId }), source: { kind: 'dsh-adapter-orchestrator' } });
     const inbox = agent.inbox;
     const atFront = position === 'front';
+    // Never extend a borrowed turn across an earlier desktop prompt. Its
+    // reply and permissions belong to the desktop, not to this worker.
+    if (!atFront && (mode === 'queue' || mode === 'interrupt') && job.handle.desktopPending?.()) {
+      return { accepted: false, job_id: id, message_id: message.id, delivery: 'desktop-pending',
+        note: 'A desktop message is already queued. Continue after the desktop finishes.' };
+    }
     // prepend() writes the queue directly and does not wake an idle driver, so
     // a waking mode (steer/queue) at the front wakes explicitly when needed.
     const wakeIfIdle = () => {
@@ -1242,8 +1288,7 @@ export class WorkerRegistry {
   inbox(id) {
     const job = this.jobs.get(id);
     if (!job) throw new Error(`no such job: ${id}`);
-    const agent = job.handle?.agent;
-    const inbox = agent?.inbox;
+    const inbox = workerInbox(job);
     const view = (list) => (Array.isArray(list) ? list : []).map((m) => ({
       id: m?.id ?? null,
       text: (Array.isArray(m?.content) ? m.content : []).filter((c) => c?.type === 'text').map((c) => c.text).join(''),
@@ -1267,7 +1312,7 @@ export class WorkerRegistry {
   withdraw(id, messageId) {
     const job = this.jobs.get(id);
     if (!job) throw new Error(`no such job: ${id}`);
-    const inbox = job.handle?.agent?.inbox;
+    const inbox = workerInbox(job);
     if (!inbox || typeof inbox.remove !== 'function') throw new Error('this host has no inbox.remove; withdraw is unavailable');
     const removed = inbox.remove(messageId);
     if (removed) {
@@ -1281,7 +1326,7 @@ export class WorkerRegistry {
   editInbox(id, messageId, text) {
     const job = this.jobs.get(id);
     if (!job) throw new Error(`no such job: ${id}`);
-    const inbox = job.handle?.agent?.inbox;
+    const inbox = workerInbox(job);
     if (!inbox || typeof inbox.replace !== 'function') throw new Error('this host has no inbox.replace; edit is unavailable');
     const pending = [...(inbox.nextStep ?? []), ...(inbox.nextTurn ?? [])].find((m) => m?.id === messageId);
     if (!pending) return { job_id: id, message_id: messageId, replaced: false, note: 'message is not pending (already claimed or delivered)' };
@@ -1303,7 +1348,7 @@ export class WorkerRegistry {
   clearInbox(id) {
     const job = this.jobs.get(id);
     if (!job) throw new Error(`no such job: ${id}`);
-    const inbox = job.handle?.agent?.inbox;
+    const inbox = workerInbox(job);
     if (!inbox) throw new Error('this host has no agent.inbox; clear is unavailable');
     const ids = [...(inbox.nextStep ?? []), ...(inbox.nextTurn ?? [])]
       .map((m) => m?.id).filter((x) => typeof x === 'string');
@@ -1341,10 +1386,6 @@ export class WorkerRegistry {
   historicalJob(record) {
     if (!record.cwd) throw new Error(`cannot continue ${record.id}: the history record has no workspace directory`);
     if (!record.sessionId) throw new Error(`cannot continue ${record.id}: the history record has no session id`);
-    const live = this.sessionJobs.get(record.sessionId);
-    if (live && live.status === 'running') {
-      throw new Error(`session ${record.sessionId} is already running as job ${live.id}`);
-    }
     return {
       id: record.id,
       sessionId: record.sessionId,
@@ -1392,6 +1433,12 @@ export class WorkerRegistry {
   }
 
   async startContinuation(previous, text, timeoutSeconds, manageLock = previous.manageLock, idempotencyKey) {
+    // An older job id can point to a session kept warm by a later turn.
+    const owner = this.sessionJobs.get(previous.sessionId) ?? previous;
+    if (owner.status === 'running' || owner._cancelling || owner.disposing) {
+      throw new Error(`session ${previous.sessionId} is already running as job ${owner.id}`);
+    }
+    let desktop = owner.handle ? undefined : desktopAgentFor(this.ctx, previous);
     const newId = `hub-${this.nextId++}-${process.pid.toString(36)}-${Date.now().toString(36)}`;
     const timeout = Number(timeoutSeconds) > 0 ? Number(timeoutSeconds) : (Number(previous.timeoutSeconds) > 0 ? Number(previous.timeoutSeconds) : 1800);
     const job = {
@@ -1413,14 +1460,14 @@ export class WorkerRegistry {
     // must take over the claim. No timer remains to clear the old job's
     // flag after we move a warm handle to its successor.
     job.workspaceHeld = true;
-    previous.workspaceHeld = false;
-    if (job.releaseLock) previous.releaseLock = undefined; // the new claim replaced this handle
-    const oldHandle = previous.handle;
-    if (previous._idleTimer) { clearTimeout(previous._idleTimer); previous._idleTimer = undefined; }
-    previous.handle = null;
+    owner.workspaceHeld = false;
+    if (job.releaseLock) owner.releaseLock = undefined; // the new claim replaced this handle
+    const oldHandle = owner.handle;
+    if (owner._idleTimer) { clearTimeout(owner._idleTimer); owner._idleTimer = undefined; }
+    owner.handle = null;
     const run = async () => {
       let handle = oldHandle;
-      if (!handle) {
+      if (!handle && !desktop) {
         if (typeof this.ctx.agents?.resume !== 'function') throw new Error('cold continuation is not supported by this host');
         try {
           handle = await this.ctx.agents.resume({
@@ -1444,39 +1491,39 @@ export class WorkerRegistry {
           if (isMissingSessionError(err)) {
             throw new Error(`cannot resume the original DSH session ${previous.sessionId} for job ${previous.id}: that session was not found on this machine (the history record alone cannot restore the conversation)`);
           }
-          throw err;
+          // DSH may have opened this session during the asynchronous resume.
+          if (err.name !== 'SessionAlreadyOwnedError') throw err;
+          desktop = desktopAgentFor(this.ctx, previous);
+          if (!desktop) throw new Error(`DSH session ${previous.sessionId} is held outside this Hub. Release it in its owner before continuing. No message sent.`);
         }
       }
-      // message() can queue another turn as soon as the handle is published.
-      // Restore the checkout first, even when reusing a warm agent.
-      if (job.singleProject && job.status === 'running') {
-        try { await setTaskDirectory(handle.agent.ctx, handle.agent, job.cwd); }
-        catch (err) {
-          try { await handle.dispose(); } catch {}
-          throw err;
+      if (desktop) {
+        if (job.status !== 'running') return;
+        await this.runDesktopTurn(job, desktop);
+        // The desktop keeps the session open. Finish persisting this turn
+        // before a result poll can report success and trigger another one.
+        await this.ctx.sessions.flush(desktop.session);
+      } else {
+        // Restore the checkout before message() can queue another turn.
+        if (job.singleProject && job.status === 'running') {
+          try { await setTaskDirectory(handle.agent.ctx, handle.agent, job.cwd); }
+          catch (err) {
+            try { await handle.dispose(); } catch {}
+            throw err;
+          }
         }
+        job.handle = handle;
+        try {
+          const approval = this.ctx.get?.('approval') ?? this.ctx.approval;
+          approval?.setPolicy?.(handle.agent, 'never');
+        } catch { /* older hosts */ }
+        if (job.status !== 'running') { await handle.dispose().catch(() => {}); job.handle = null; return; }
+        await handle.agent.whenIdle();
+        if (job.status !== 'running') return;
+        handle.agent.followup(userMessage(text));
+        await handle.agent.whenIdle();
+        await this.awaitRedirects(job, handle);
       }
-      job.handle = handle;
-      try {
-        const approval = this.ctx.get?.('approval') ?? this.ctx.approval;
-        approval?.setPolicy?.(handle.agent, 'never');
-      } catch { /* older hosts */ }
-      if (job.status !== 'running') { await handle.dispose().catch(() => {}); job.handle = null; return; }
-      await handle.agent.whenIdle();
-      if (job.status !== 'running') return;
-      handle.agent.followup(userMessage(text));
-      await handle.agent.whenIdle();
-      // An interrupt is a redirection, not a settlement: the active turn was
-      // aborted and a correction was queued. Wait for the corrected work
-      // instead of filing the abort as this job's final outcome.
-      //
-      // The counter, not a boolean, decides when to stop waiting. A boolean
-      // cleared in message()'s finally could be cleared before this loop ever
-      // observed it (message() runs concurrently with the awaits below), so the
-      // corrected turn was never awaited and the job was filed as done. Every
-      // interrupt increments the counter and every observation consumes one;
-      // the loop keeps waiting until no unobserved interrupt remains.
-      await this.awaitRedirects(job, handle);
       if (job.status === 'running') {
         job.result = job.lastText ?? '';
         job.status = job.stopReason === 'completed' ? 'done' : 'failed';
@@ -1485,7 +1532,7 @@ export class WorkerRegistry {
         job.failureKind = job.failureKind ?? (job.stopReason === 'aborted' ? 'cancelled' : 'turn_failed');
         if (!job.error) job.error = `turn ended: ${job.stopReason ?? 'unknown'}`;
       }
-      await this.ctx.sessions.flush(handle.agent.session);
+      if (handle) await this.ctx.sessions.flush(handle.agent.session);
     };
     job.promise = run().catch((err) => {
       if (job.status === 'running') job.status = 'failed';
@@ -1506,6 +1553,76 @@ export class WorkerRegistry {
     this.publish();
     this.startWatchdog();
     return job;
+  }
+
+  /** Borrow one turn. The desktop retains its writer, model and approval settings. */
+  async runDesktopTurn(job, agent) {
+    const { ctx, session } = agent;
+    const message = userMessage(job.task);
+    const selection = agent.model?.current?.();
+    if (selection) {
+      job.provider = selection.provider;
+      job.model = selection.model;
+      job.effort = selection.reasoningEffort;
+    }
+    const off = [];
+    let delivered = false, ended = false, finish;
+    const turnEnd = new Promise(resolve => { finish = resolve; });
+    const handle = {
+      agent, borrowed: true,
+      waitForTurn: () => Promise.race([turnEnd, agent.whenIdle()]),
+      desktopPending: () => agent.inbox.nextTurn.some(m => m.id !== message.id && !sentByAdapter(m)),
+      // Cancellation, expiry and a question may stop our turn, never the desktop.
+      async dispose() {
+        if (ended) return;
+        for (const pending of [...agent.inbox.nextStep, ...agent.inbox.nextTurn]) {
+          if (sentByAdapter(pending) || pending.id === message.id) agent.inbox.remove(pending.id);
+        }
+        agent.cancel({ kind: 'user' }, { keepInbox: true });
+        await handle.waitForTurn();
+      },
+    };
+    try {
+      if (job.role === 'reviewer') {
+        const policy = ctx.get('sandboxPolicy');
+        const mode = policy?.resolve({ session }).mode;
+        if (!mode) throw new Error('cannot enforce read-only review on this desktop session');
+        off.push(ctx.tools.restrict(REVIEWER_TOOLS));
+        if (mode !== 'read-only') {
+          session.append('sandbox/mode', { mode: 'read-only' });
+          off.push(() => {
+            if (policy.resolve({ session }).mode === 'read-only') session.append('sandbox/mode', { mode });
+          });
+        }
+      }
+      off.push(...this.attachMessageTracking(ctx, job));
+      off.push(installWorkerQuestionHandoff(ctx, job, target => this.workspaceChanged(target)));
+      off.push(ctx.on('agent/error', ({ error }) => {
+        if (!ended && job.status === 'running') job.error = error?.message ?? String(error);
+      }));
+      off.push(ctx.on('session/event', (source, event) => {
+        if (source !== session || ended) return;
+        if (event.type === 'user/message' && event.data.id === message.id) delivered = true;
+        this.trackEvent(job.sessionId, event);
+        if (event.type !== 'turn/end') return;
+        // whenIdle() also waits for unrelated desktop prompts queued behind us.
+        if (job.redirectBarriers?.length || agent.inbox.nextTurn.some(sentByAdapter)) return;
+        ended = true;
+        finish();
+      }));
+      job.handle = handle;
+      agent.followup(message);
+      await handle.waitForTurn();
+      // Once the last adapter turn ends, a past queue count (including a
+      // withdrawn prompt) must not delay cleanup until the desktop is idle.
+      if (!ended) await this.awaitRedirects(job, handle);
+      if (job.status === 'running' && job.stopReason === 'completed' && !delivered) {
+        throw new Error('DSH did not confirm delivery of the continuation to the open session');
+      }
+    } finally {
+      job.handle = null;
+      for (const remove of off.reverse()) remove();
+    }
   }
 
   /** One interval for every job in this process; cheap and unref'd. */
@@ -1689,7 +1806,7 @@ export class WorkerRegistry {
     this.workspaceChanged(job);
     for (const w of job.waiters.splice(0)) w();
 
-    if (keepSession && typeof agent?.cancel === 'function') {
+    if (keepSession && !job.handle?.borrowed && typeof agent?.cancel === 'function') {
       try { agent.cancel({ kind: 'user' }); } catch { /* fall through to dispose */ }
       // Give the driver a bounded window to reach quiescence. When it does,
       // the handle stays warm and continueJob() can resume the same session.

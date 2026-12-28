@@ -229,11 +229,24 @@ After a job settles, its live agent is kept for `idle_release_seconds`
 (default 300). `dsh_worker_continue` reuses it while it is warm.
 
 - Warm: no new session; the original agent's context is intact.
-- Cold: after the idle release, the host's `agents.resume` is used when
-  available; otherwise the call fails with a clear error.
+- Desktop: opening an old conversation in DSH can keep its writer alive even
+  between turns. When the same host has the session open and idle in the
+  recorded working directory, the Hub sends the continuation through that
+  agent. It leaves the desktop's model and approval settings alone. Reviewer
+  restrictions apply for the duration of the turn. The desktop keeps its
+  session after the job ends.
+- On an open desktop session, worker inbox actions only affect messages
+  sent by the adapter. If a desktop prompt is already next in line, a
+  default queue or interrupt returns `accepted: false` with
+  `delivery: "desktop-pending"`. Let the desktop finish before continuing.
+- If the desktop is busy or has pending user input, let it finish first. If
+  the working directory has changed, return to the recorded checkout before
+  continuing. A writer in a separate process must be released by its owner.
+- Cold: when there is no live agent in this host, the Hub uses `agents.resume`
+  to reopen the stored session.
 - After a hub restart (or once the job row was pruned from memory), the
   durable history record supplies the workspace and DSH session id, so the
-  same session can still be resumed cold. If this machine has no stored
+  same session can still be continued. If this machine has no stored
   DSH session for that id, the call fails with a session-not-found error
   instead of `no such job`.
 - A new job is created with `continued_from = <previous job id>`.
