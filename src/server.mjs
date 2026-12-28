@@ -562,7 +562,7 @@ server.registerTool('dsh_run_worker', {
 
   // Escalate on evidence, not prediction: a failed flash run retries once on
   // pro — unless the policy pins the tier to flash.
-  if (job.status === 'failed' && !job.duplicate && sessionConfig.escalate_on_failure
+  if (job.status === 'failed' && !job.recovery && !job.duplicate && sessionConfig.escalate_on_failure
       && firstTier === 'flash' && sessionConfig.tier_policy !== 'flash-only') {
     const firstError = job.error ?? job.stopReason ?? 'unknown failure';
     // A deliberate second attempt needs its own key. Racing callers for the

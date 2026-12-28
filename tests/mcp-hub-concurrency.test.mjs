@@ -183,12 +183,14 @@ test('two MCP processes share one Hub job per key and respect the Hub workspace 
   assert.deepEqual(inboxCalls, [['inject', 'back'], ['prepend', 'next-step', 'front']]);
   runs[0].finish();
   await flushing.promise;
-  // The job reports a terminal status while the Hub is still flushing the
-  // session. Neither MCP reader may unlink a lock that the Hub still owns.
-  assert.equal((await a(result, { job_id: first.id })).status, 'done');
+  // A persistence error can still fail this turn. Both readers must see
+  // the job running and leave its lock intact until the flush completes.
+  assert.equal((await a(result, { job_id: first.id })).status, 'running');
+  assert.equal((await b(status, { active_only: true })).find(j => j.id === first.id).status, 'running');
   await b(status);
   assert.deepEqual(locks(), [first.id]);
   flushed.open();
+  assert.equal((await a(result, { job_id: first.id, wait_seconds: 3 })).status, 'done');
   await a(status);
   assert.deepEqual(locks(), []);
   const recovered = await b('dsh_run_worker', isolated);

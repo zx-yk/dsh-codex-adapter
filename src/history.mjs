@@ -43,6 +43,7 @@ export function historyRecord(job) {
     title: clip(job.title, 120),
     project: job.project ?? null,
     stopReason: job.stopReason ?? null,
+    ...(job.recovery && { recovery: job.recovery }),
     failure_kind: job.failureKind ?? job.failure_kind ?? null,
     idempotency_key: job.idempotencyKey ?? job.idempotency_key ?? null,
     tier: asText(job.tier),
@@ -172,6 +173,29 @@ export function appendHistory(job) {
     indexLinks(current, record);
     Object.assign(current, { size, mtimeMs, ino, count: current.count + 1 });
     if (size > MAX_BYTES || current.count > MAX_RECORDS) rewriteHistory(current.jobs);
+  });
+}
+
+// Only the latest adapter turn in each session can still be linked to a
+// native recovery. Include the signature written by 0.2.44 before the fix.
+export function interruptedJobs() {
+  const latest = new Map();
+  for (const row of historyIndex().jobs.values()) latest.set(row.sessionId, row);
+  return [...latest.values()].filter(row => row.sessionId && row.cwd && row.turn && (
+    row.recovery?.state === 'interrupted' || row.recovery?.state === 'running' ||
+    (row.status === 'failed' && row.stopReason === 'aborted' &&
+      (row.error?.includes('flush on a closed handle') || row.failure_kind === 'cancelled'))
+  ));
+}
+
+// Keep the original receipt and idempotency key. A resumed turn isn't a new dispatch.
+export function updateRecovery(job) {
+  withFileMutex(MUTEX, () => {
+    const jobs = new Map(historyIndex().jobs);
+    const old = jobs.get(job.id);
+    if (!old || old.sessionId !== job.sessionId) return;
+    jobs.set(job.id, { ...old, ...historyRecord(job) });
+    rewriteHistory(jobs);
   });
 }
 

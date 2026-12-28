@@ -101,13 +101,14 @@ test('a managed lock follows the actual handoff and remains visible until releas
   assert.equal(r.view(job).holds_lock, true);
   r.ctx.sessions.flush = () => {
     const next = r.sessionJobs.get(job.sessionId);
-    assert.equal(next.status, 'done');
+    assert.equal(next.status, 'running', 'the turn stays active until flush succeeds');
     assert.equal(r.view(next).holds_lock, true);
     assert.equal(r.view(job).holds_lock, false);
   };
   const next = await r.continueJob(job.id, 'continue');
   await next.promise;
   assert.equal(next.error, null);
+  assert.equal(next.status, 'done');
   assert.equal(r.view(next).holds_lock, false);
 });
 

@@ -223,6 +223,19 @@ carries `changed_files` (files, added/deleted lines) from the latest turn, and
 `dsh_worker_diff(job_id, index)` returns the unified diff of one listed file.
 Hosts without the service report `available: false` with a reason.
 
+## Native recovery after DSH closes a session
+
+If DSH disposes an active turn, the Hub records `session_disposed`. Check
+`dsh_worker_result` with the original job ID before retrying. A write may
+already have taken effect. The Hub never replays the prompt on recovery.
+
+When DSH resumes that turn through a native goal or session recovery, the
+original job returns to `running` with `recovery.state` set to `running`.
+It appears in the active list and holds its workspace across goal rounds.
+The Hub observes progress only. Stop native work in DSH. A paused, blocked
+or cleared goal does not count as successful completion. Manual prompts
+remain separate from the interrupted job.
+
 ## Warm and cold continuation
 
 After a job settles, its live agent is kept for `idle_release_seconds`

@@ -15,6 +15,7 @@ import { createWorktree, discardWorktree, worktreeCwd } from '../worktree.mjs';
 import { procAlive, killWorkerProcess, parsePid, ProcKillRefused } from '../proc-kill.mjs';
 import { installWorkerQuestionHandoff } from '../worker-question.mjs';
 import { appendHistory, archivedJob, backfillHistory, readHistory, readHistoryByKey, readHistoryIds, readHistoryRecord, updateSessionProject } from '../history.mjs';
+import { observeRecoveries, markInterrupted, wasDisposed } from './recovery.mjs';
 import { DEFAULT_STALL_SECONDS, jobProblem, budgetProblem, quietSeconds } from '../job-watchdog.mjs';
 import { prepareSandboxTemp } from '../sandbox-temp.mjs';
 import { createWorkflowStore } from '../workflows.mjs';
@@ -27,7 +28,7 @@ const HUB_VERSION = installedVersion();
 /** One readable line per session event, kept in a small per-job ring so a
  *  caller can follow tool calls and commands without reading the transcript. */
 function eventRecord(event, seq) {
-  const at = new Date().toISOString();
+  const at = new Date(event?.time ?? Date.now()).toISOString();
   const clip = (v, n) => (typeof v === 'string' && v.length > n ? v.slice(0, n) + '…' : v);
   const textBlocks = (message) => (Array.isArray(message?.content) ? message.content : [])
     .filter((c) => c?.type === 'text').map((c) => c.text).join('');
@@ -220,7 +221,8 @@ function requireWritableSession(agent) {
 
 // A background continuation must not fall back to controlling the user's desktop.
 // Scope the tool mask to our turn so manual prompts keep their own settings.
-function restrictContinuation({ ctx, session }, role, off) {
+function restrictContinuation({ ctx, session }, job, off) {
+  const { role } = job;
   const deny = ['cua_run_code'];
   if (role === 'reviewer') deny.push(...REVIEWER_TOOLS.deny);
   if (ctx?.tools?.restrict) off.push(ctx.tools.restrict({ deny }));
@@ -235,7 +237,7 @@ function restrictContinuation({ ctx, session }, role, off) {
   if (mode !== 'read-only') {
     session.append('sandbox/mode', { mode: 'read-only' });
     off.push(() => {
-      if (policy.resolve({ session }).mode === 'read-only') session.append('sandbox/mode', { mode });
+      if (!job.recovery && policy.resolve({ session }).mode === 'read-only') session.append('sandbox/mode', { mode });
     });
   }
 }
@@ -484,6 +486,7 @@ export class WorkerRegistry {
       id: job.id, sessionId: job.sessionId, tier: job.tier, model: job.model, provider: job.provider,
       effort: job.effort, status: job.status, source: job.source, task: clipTask(job.task),
       title: job.title, project: job.project, stopReason: job.stopReason, error: job.error,
+      ...(job.recovery && { recovery: job.recovery }),
       queued: !!job.queued, queuedAt: job.queuedAt, queue_position: job.queuePosition, waiting_for: job.waitingFor,
       cwd: job.cwd, turn: job.turn, step: job.step, currentTool: job.currentTool,
       toolCalls: job.toolCalls, tokens: job.tokens, mode: 'hub',
@@ -701,6 +704,7 @@ export class WorkerRegistry {
       if (other === job) break; // only an earlier request can block this one
       if (other.id === job.continued_from || other.sharedReader || hubViewTerminal(other)) continue;
       if (!cwdOverlaps(other.lockPath ?? other.cwd, job.lockPath)) continue;
+      if (other.native) return { id: other.id, native: true };
       holder ??= other.id;
       if (other.queued) position++;
     }
@@ -721,8 +725,8 @@ export class WorkerRegistry {
   register(job, queueIfBusy = false, onRegistered) {
     job.lockPath = normalizeCwd(job.cwd);
     const blocker = this.claimWorkspace(job);
-    if (blocker) {
-      if (!queueIfBusy) {
+    if (blocker && !job.native) {
+      if (!queueIfBusy || blocker.native) {
         throw Object.assign(new Error(`workspace ${job.cwd} is already held by running job ${blocker.id}`), { status: 409, holder: blocker.id });
       }
       job.queued = true;
@@ -1039,15 +1043,7 @@ export class WorkerRegistry {
       // interrupt increments the counter and every observation consumes one;
       // the loop keeps waiting until no unobserved interrupt remains.
       await this.awaitRedirects(job, handle);
-      if (job.status === 'running') {
-        job.result = job.lastText ?? '';
-        job.status = job.stopReason === 'completed' ? 'done' : 'failed';
-      }
-      if (job.status === 'failed') {
-        job.failureKind = job.failureKind ?? (job.stopReason === 'aborted' ? 'cancelled' : 'turn_failed');
-        if (!job.error) job.error = `turn ended: ${job.stopReason ?? 'unknown'}`;
-      }
-      await this.ctx.sessions.flush(handle.agent.session);
+      await this.finishTurn(job, handle.agent.session);
       // Keep the agent warm for dsh_worker_continue; scheduleIdleRelease()
       // disposes it after the configured idle window.
     };
@@ -1078,14 +1074,37 @@ export class WorkerRegistry {
     return job;
   }
 
+  async observeRecoveries() {
+    this.recoveries = await observeRecoveries(this);
+  }
+
+  async finishTurn(job, session) {
+    if (job.status !== 'running' || this.closed) return;
+    // The host closes and persists a disposed session itself. For an open
+    // session, wait for persistence before exposing a successful result.
+    await this.ctx.sessions.flush(session);
+    if (job.status !== 'running' || this.closed) return;
+    job.result = job.lastText ?? '';
+    job.status = job.stopReason === 'completed' ? 'done' : 'failed';
+    if (job.status === 'failed') {
+      job.failureKind ??= job.stopReason === 'aborted' ? 'cancelled' : 'turn_failed';
+      job.error ||= `turn ended: ${job.stopReason ?? 'unknown'}`;
+    }
+  }
+
   /** Fold a session event into whichever job currently owns that session. */
   trackEvent(sessionId, event) {
     const job = this.sessionJobs.get(sessionId);
     if (!job || job.status !== 'running') return;
-    job.lastEventAt = new Date().toISOString();
-    job.events.push(eventRecord(event, ++job.eventSeq));
+    const entry = eventRecord(event, ++job.eventSeq);
+    job.lastEventAt = entry.at;
+    job.events.push(entry);
     if (job.events.length > 200) job.events.splice(0, job.events.length - 200);
     switch (event.type) {
+      case 'turn/start':
+        job.turn = event.data.turn;
+        job.turnSeq = event.seq;
+        break;
       case 'step/start':
         job.turn = event.data?.turn ?? job.turn;
         job.step = event.data?.step ?? job.step;
@@ -1107,6 +1126,7 @@ export class WorkerRegistry {
       case 'turn/end':
         job.stopReason = event.data?.reason?.kind ?? null;
         job.reasonDetail = event.data?.reason;
+        if (!job.native && wasDisposed(event)) markInterrupted(this, job, event);
         break;
       case 'workspace/changes': {
         // DSH emits the event synchronously inside append(), then indexes
@@ -1130,7 +1150,7 @@ export class WorkerRegistry {
         break;
       }
     }
-    this.enforceBudget(job);
+    if (!job.native) this.enforceBudget(job);
     if (job.status === 'running') this.publishProgress();
   }
 
@@ -1457,6 +1477,7 @@ export class WorkerRegistry {
       if (!record) throw new Error(`no such job: ${id}`);
       previous = this.historicalJob(record);
     }
+    if (previous.native) throw new Error('DSH native recovery is running. Poll this job instead of resubmitting.');
     if (previous.status === 'running') throw new Error('worker is running: use dsh_worker_message to steer it');
     if (previous._cancelling || previous.disposing) throw new Error('worker is still stopping; wait for cancellation to finish');
     if (previous.continueOpen === true) throw new Error('worker is already being continued');
@@ -1549,9 +1570,6 @@ export class WorkerRegistry {
       if (desktop) {
         if (job.status !== 'running') return;
         await this.runDesktopTurn(job, desktop);
-        // The desktop keeps the session open. Finish persisting this turn
-        // before a result poll can report success and trigger another one.
-        await this.ctx.sessions.flush(desktop.session);
       } else {
         // Restore the checkout before message() can queue another turn.
         try {
@@ -1565,7 +1583,7 @@ export class WorkerRegistry {
         job.handle = handle;
         const off = [];
         try {
-          restrictContinuation(handle.agent, role, off);
+          restrictContinuation(handle.agent, job, off);
           if (!needsWrite) {
             const approval = this.ctx.get?.('approval') ?? this.ctx.approval;
             approval?.setPolicy?.(handle.agent, 'never');
@@ -1579,15 +1597,7 @@ export class WorkerRegistry {
           for (const remove of off.reverse()) remove();
         }
       }
-      if (job.status === 'running') {
-        job.result = job.lastText ?? '';
-        job.status = job.stopReason === 'completed' ? 'done' : 'failed';
-      }
-      if (job.status === 'failed') {
-        job.failureKind = job.failureKind ?? (job.stopReason === 'aborted' ? 'cancelled' : 'turn_failed');
-        if (!job.error) job.error = `turn ended: ${job.stopReason ?? 'unknown'}`;
-      }
-      if (handle) await this.ctx.sessions.flush(handle.agent.session);
+      await this.finishTurn(job, (desktop ?? handle.agent).session);
     };
     job.promise = run().catch((err) => {
       if (job.status === 'running') job.status = 'failed';
@@ -1625,6 +1635,7 @@ export class WorkerRegistry {
     const turnEnd = new Promise(resolve => { finish = resolve; });
     const handle = {
       agent, borrowed: true,
+      detach() { ended = true; finish(); },
       waitForTurn: () => Promise.race([turnEnd, agent.whenIdle()]),
       desktopPending: () => agent.inbox.nextTurn.some(m => m.id !== message.id && !sentByAdapter(m)),
       // Cancellation, expiry and a question may stop our turn, never the desktop.
@@ -1638,7 +1649,7 @@ export class WorkerRegistry {
       },
     };
     try {
-      restrictContinuation(agent, job.role, off);
+      restrictContinuation(agent, job, off);
       off.push(...this.attachMessageTracking(ctx, job));
       off.push(installWorkerQuestionHandoff(ctx, job, target => this.workspaceChanged(target)));
       off.push(ctx.on('agent/error', ({ error }) => {
@@ -1682,6 +1693,7 @@ export class WorkerRegistry {
       : DEFAULT_STALL_SECONDS;
     const now = Date.now();
     for (const job of this.jobs.values()) {
+      if (job.native) continue;
       // A job already marked terminal but still disposing is the retry case:
       // its first dispose() rejected, so the sweep must try again. Without
       // this branch the retry inside disposeJob() could never run (the loop
@@ -1837,6 +1849,7 @@ export class WorkerRegistry {
     if (job._cancelling || job.disposing) return job;
     if (job.status !== 'running') { this.releaseIdle(job); return job; }
     if (job._idleTimer) { clearTimeout(job._idleTimer); job._idleTimer = undefined; }
+    if (job.native) throw new Error('This job is running in DSH native recovery. Stop it in the original DSH session.');
     const agent = job.handle?.agent;
     // Mark the outcome now so a caller polling immediately sees "stopped";
     // the transcript and idle convergence continue in the background.
@@ -1868,7 +1881,7 @@ export class WorkerRegistry {
         // continue reuses the same agent (no cold resume needed). The workspace
         // stays claimed until that handle is actually released: this warm
         // session can still be resumed by continueJob() and write again.
-        try { await this.ctx.sessions.flush(agent.session); } catch { /* best effort */ }
+        try { if (!this.closed && job.handle) await this.ctx.sessions.flush(agent.session); } catch { /* best effort */ }
         job._cancelling = false;
         this.scheduleIdleRelease(job);
         this.workspaceChanged(job);
@@ -1904,6 +1917,7 @@ export class WorkerRegistry {
 
   async dispose() {
     this.closed = true;
+    this.recoveries?.dispose();
     clearTimeout(this.progressTimer);
     clearTimeout(this.queueTimer);
     for (const job of this.waiting) {
@@ -1916,8 +1930,10 @@ export class WorkerRegistry {
     for (const job of this.jobs.values()) {
       if (job._idleTimer) { clearTimeout(job._idleTimer); job._idleTimer = undefined; }
       const handle = job.handle;
+      if (job.status === 'running' && !job.native && job.turn && !job.stopReason) markInterrupted(this, job);
       job.handle = null;
-      if (handle) { try { await handle.dispose(); } catch {} }
+      if (handle?.borrowed) handle.detach();
+      else if (handle) { try { await handle.dispose(); } catch {} }
       job.releaseLock?.();
     }
     this.sessionJobs.clear();
@@ -2169,6 +2185,7 @@ export async function apply(ctx) {
     hub.refreshAutoProviders = refreshAutoProviders;
     void refreshAutoProviders();
   } catch {}
+  await hub.observeRecoveries();
   const disposers = [];
 
   // Multimodal bridge: register describe_image / generate_image for the DS
@@ -2367,7 +2384,7 @@ export async function apply(ctx) {
             const key = url.searchParams.get('idempotency_key');
             const matches = j => (!activeOnly || activeJob(j)) && (!key || (j.idempotencyKey ?? j.idempotency_key) === key);
             const own = [...hub.jobs.values()].filter(matches).map(j => ({ ...hub.view(j, false, summary), origin: hub.shard.writer }));
-            const foreign = readMergedStatus({ excludeWriter: hub.shard.writer }).filter(matches);
+            const foreign = readMergedStatus({ excludeWriter: hub.shard.writer }).filter(j => !hub.jobs.has(j.id) && matches(j));
             if (summary) for (const job of foreign) delete job.events;
             return sendJson(res, 200, { ok: true, jobs: [...own, ...foreign] });
           }

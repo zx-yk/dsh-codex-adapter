@@ -83,6 +83,29 @@ function desktop(t, { race = false, role = 'reviewer' } = {}) {
   return { hub, parent, run, agent, sent, calls, released };
 }
 
+test('native disposal owns persistence, while genuine flush errors on open sessions propagate', async t => {
+  const { hub, run, agent } = desktop(t, { role: 'developer' });
+  let flushes = 0;
+  hub.ctx.sessions.flush = async () => { flushes++; throw new Error('disk full'); };
+  const followup = agent.followup;
+  agent.followup = message => {
+    agent.session.append('turn/start', { turn: 81 });
+    agent.session.append('user/message', message);
+    agent.session.append('turn/end', { turn: 81, reason: { kind: 'aborted', reason: { kind: 'disposed' } } });
+  };
+  const interrupted = await run('do once', 'disposed');
+  await interrupted.promise;
+  assert.equal(flushes, 0);
+  assert.equal(interrupted.failureKind, 'session_disposed');
+  assert.equal(readHistoryRecord(interrupted.id).recovery.interrupted_turn, 81);
+  agent.followup = followup;
+  const failed = await run('ordinary', 'open');
+  await failed.promise;
+  assert.equal(flushes, 1);
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.error, 'disk full');
+});
+
 test('an idle desktop-owned reviewer resumes twice from history and leaves the desktop untouched', async t => {
   const { hub, parent, run, sent, calls, released } = desktop(t);
   assert.equal(hub.jobs.has(parent.id), false);
