@@ -161,7 +161,7 @@ The plugin's marketplace entry exposes the same tools. Ask for a worker, or use 
 | `dsh_worker_inbox` | Inspect a running worker's pending inbox; withdraw, edit or clear messages not yet claimed |
 | `dsh_worker_history` | Query persisted worker history with filters, pagination and stats |
 | `dsh_worker_worktree` | List a repository's git worktrees, or remove one created by an isolated dispatch |
-| `dsh_worker_continue` | Continue a settled worker in the same session |
+| `dsh_worker_continue` | Continue in the same idle session without desktop input. Omit `role` to inherit, use `reviewer` for review or `developer` for authorized work in an already writable session. |
 | `dsh_worker_cancel` | Cancel a job and release its lock |
 | `dsh_worker_config` | Read or change session tier / mode / route / policy |
 | `dsh_worker_probe` | Test one configured provider/model with a tiny request |

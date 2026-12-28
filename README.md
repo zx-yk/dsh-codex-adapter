@@ -165,7 +165,7 @@ spawn ds-pro 审查 db/migrations 下的迁移并列出风险
 | `dsh_worker_inbox` | 查看运行中 worker 的待处理 inbox，撤回、修改或清空尚未被取用的消息 |
 | `dsh_worker_history` | 查询持久化的历史任务记录（支持过滤、分页与统计） |
 | `dsh_worker_worktree` | 列出仓库的 git worktree，或删除一个隔离派发创建的 worktree/分支 |
-| `dsh_worker_continue` | 按原任务编号续接。原会话在同一 DSH 桌面打开且空闲时可直接续接。重试同一次请求用相同的 `job_id` 和 `idempotency_key` |
+| `dsh_worker_continue` | 原会话空闲时可直接续接，无需操作桌面。默认沿用父任务角色。获准实施且原会话已有写权限时传 `role: "developer"`，只读复核传 `role: "reviewer"`。重试沿用相同的任务号、角色和请求键 |
 | `dsh_worker_cancel` | 取消任务并释放锁 |
 | `dsh_worker_config` | 读取或修改会话级档位/模式/路由/策略 |
 | `dsh_worker_probe` | 用极小的请求测试某个 provider/model |

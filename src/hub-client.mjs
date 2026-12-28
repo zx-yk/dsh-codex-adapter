@@ -47,6 +47,7 @@ export async function hubAvailable() {
       base, at: Date.now(), ok: res.ok && body?.service === 'dsh-adapter-hub',
       managesCwdLocks: body?.manages_cwd_locks === true,
       managesWorktrees: body?.manages_worktrees === true,
+      supportsContinueRole: body?.supports_continue_role === true,
     };
   } catch {
     lastProbe = { base, at: Date.now(), ok: false };
@@ -61,6 +62,10 @@ export function hubManagesCwdLocks() {
 
 export function hubManagesWorktrees() {
   return lastProbe.managesWorktrees === true && hubManagesCwdLocks();
+}
+
+export function hubSupportsContinueRole() {
+  return lastProbe.supportsContinueRole === true && probeCurrent(apiBase());
 }
 
 async function call(path, init) {

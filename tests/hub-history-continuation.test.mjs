@@ -18,7 +18,9 @@ const { WorkerRegistry } = await import('../src/hub/index.mjs');
 
 test.after(() => { try { rmSync(HOME, { recursive: true, force: true }); } catch {} });
 
-function resumeRegistry(resumeImpl) {
+function resumeRegistry(resumeImpl, mode = 'workspace-write') {
+  const sent = [];
+  let restricted = false;
   const resumeCalls = [];
   const agents = {
     async resume(options) {
@@ -26,14 +28,26 @@ function resumeRegistry(resumeImpl) {
       if (resumeImpl) return resumeImpl(options);
       const listeners = new Map();
       const agentCtx = {
-        get: () => undefined,
+        get: name => name === 'sandboxPolicy' ? { resolve: () => ({ mode }) } : undefined,
+        tools: {
+          restrict({ deny }) {
+            assert.ok(deny.includes('cua_run_code'));
+            restricted = deny.includes('write');
+            return () => { restricted = false; };
+          },
+          getRegistration: name => name === 'write' && !restricted,
+        },
         on: (name, fn) => { if (!listeners.has(name)) listeners.set(name, []); listeners.get(name).push(fn); },
       };
       const agent = {
         ctx: agentCtx,
-        session: { id: options.resumeSessionId },
+        session: {
+          id: options.resumeSessionId,
+          append(type, data) { if (type === 'sandbox/mode') mode = data.mode; },
+        },
         whenIdle: async () => {},
         followup() {
+          sent.push({ mode, restricted });
           for (const fn of listeners.get('session/event') ?? []) {
             fn(null, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
           }
@@ -52,13 +66,54 @@ function resumeRegistry(resumeImpl) {
   const registry = new WorkerRegistry(ctx, { publish() {}, writer: 'test' });
   registry.publish = () => {};
   registry.getConfig = () => ({ project_mode: 'per-cwd', stall_timeout_seconds: 600, idle_release_seconds: 300 });
-  return { registry, resumeCalls };
+  return { registry, resumeCalls, sent };
 }
 
 const baseRecord = {
   id: 'hub-42-hist', sessionId: 'session-history-1', tier: 'flash', provider: 'p', model: 'm', effort: 'high',
   status: 'done', source: 'codex', cwd: 'C:/repo', task: 'first task', singleProject: false,
 };
+
+test('cold and warm continuations can switch roles within native permissions', async t => {
+  const parent = { ...baseRecord, id: 'hub-cold-review', role: 'reviewer', cwd: HOME };
+  appendHistory(parent);
+  const { registry, resumeCalls, sent } = resumeRegistry();
+  t.after(() => registry.dispose());
+  const mounted = [];
+  const presets = {
+    presetForSession: () => 'chosen',
+    resolve: async id => ({ id }),
+    mount: async (ctx, id) => mounted.push(id),
+  };
+  registry.ctx.get = name => name === 'agentPresets' ? presets : undefined;
+  let job = parent;
+  for (const role of ['developer', 'reviewer', 'developer']) {
+    job = await registry.continueJob(job.id, 'next', { role, manage_lock: true });
+    await job.promise;
+    assert.equal(job.status, 'done', job.error);
+    assert.equal(job.sessionId, parent.sessionId);
+  }
+  assert.equal(resumeCalls.length, 1);
+  assert.deepEqual(mounted, ['chosen']);
+  assert.deepEqual(sent, [
+    { mode: 'workspace-write', restricted: false },
+    { mode: 'read-only', restricted: true },
+    { mode: 'workspace-write', restricted: false },
+  ]);
+});
+
+test('a cold reviewer with a durable read-only sandbox stays read-only', async t => {
+  const parent = { ...baseRecord, id: 'hub-pinned-review', role: 'reviewer', cwd: HOME };
+  appendHistory(parent);
+  const { registry, sent } = resumeRegistry(undefined, 'read-only');
+  t.after(() => registry.dispose());
+  const job = await registry.continueJob(parent.id, 'change', { role: 'developer' });
+  await job.promise;
+  assert.equal(job.status, 'failed');
+  assert.match(job.error, /read-only/);
+  assert.equal(registry.view(job).holds_lock, false);
+  assert.deepEqual(sent, []);
+});
 
 test('a history-only job resumes its DSH session and creates a continuation', async () => {
   appendHistory({ ...baseRecord, id: 'hub-42-hist' });

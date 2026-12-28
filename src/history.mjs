@@ -68,7 +68,7 @@ export function historyRecord(job) {
     // role / isolation / budget / diff summary of a past job. Object columns
     // are kept as objects (never stringified into a text column), matching the
     // existing tokens/questions precedent.
-    ...(job.role === undefined || job.role === 'developer' ? {} : { role: asText(job.role) }),
+    ...(job.role === undefined ? {} : { role: asText(job.role) }),
     ...(job.worktree === undefined ? {} : { worktree: job.worktree }),
     ...(job.budget === undefined ? {} : { budget: job.budget }),
     ...(job.changedFiles === undefined ? {} : { changed_files: job.changedFiles }),

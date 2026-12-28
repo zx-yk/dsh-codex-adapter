@@ -5,7 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { startJob, waitJob, cancelJob, listJobs, getJob, jobView } from './jobs.mjs';
-import { hubAvailable, hubManagesCwdLocks, hubManagesWorktrees, hub } from './hub-client.mjs';
+import { hubAvailable, hubManagesCwdLocks, hubManagesWorktrees, hubSupportsContinueRole, hub } from './hub-client.mjs';
 import { startCliJob } from './cli-workers.mjs';
 import { listProfiles, resolveProfile } from './worker-profiles.mjs';
 import { readInheritedOrigin, extendOrigin, DEFAULT_ORIGIN_DEPTH_LIMIT } from './origin-guard.mjs';
@@ -200,9 +200,10 @@ const localIdempotency = createIdempotencyCache();
 const pendingDispatches = new Set();
 const keyConflict = { error: 'idempotency_key belongs to another dispatch', rejected_by: 'idempotency_key' };
 
-const sameParent = (job, previousId) => (job.continued_from ?? undefined) === previousId;
+const sameDispatch = (job, previousId, role) => (job.continued_from ?? undefined) === previousId
+  && (role === undefined || (job.role ?? 'developer') === role);
 
-async function findIdempotentJob(key, { withResult = false, previousId } = {}) {
+async function findIdempotentJob(key, { withResult = false, previousId, role } = {}) {
   if (typeof key !== 'string' || key.trim() === '') return undefined;
   const duplicate = (job) => ({
     ...job, ...(!withResult && { result: undefined }), duplicate: true,
@@ -220,7 +221,7 @@ async function findIdempotentJob(key, { withResult = false, previousId } = {}) {
   const jobs = await hub.list({ summary: true, key }).catch(() => null);
   const prior = dispatchByKey(key, jobs);
   if (prior) {
-    if (!sameParent(prior, previousId)) return keyConflict;
+    if (!sameDispatch(prior, previousId, role)) return keyConflict;
     reconcilePending([prior]);
     if (withResult && !prior.from_history && prior.status !== 'running') {
       return duplicate(await hub.get(prior.id).catch(() => prior));
@@ -229,7 +230,7 @@ async function findIdempotentJob(key, { withResult = false, previousId } = {}) {
   }
   // Even an empty snapshot can precede completion of a dropped POST.
   const pending = [...pendingDispatches].find((p) => p.key === key);
-  if (pending) return pending.previousId === previousId ? pending.view : keyConflict;
+  if (pending) return sameDispatch(pending.view, previousId, role) ? pending.view : keyConflict;
 }
 
 // Older hubs leave the workspace reservation to this MCP process.
@@ -302,9 +303,9 @@ function dispatchByKey(key, jobs) {
   return job;
 }
 
-function matchDispatch({ key, previousId }, jobs) {
+function matchDispatch({ key, previousId, role }, jobs) {
   const job = dispatchByKey(key, jobs);
-  if (job && sameParent(job, previousId)) return job;
+  if (job && sameDispatch(job, previousId, role)) return job;
 }
 
 function reconcilePending(jobs) {
@@ -318,7 +319,7 @@ function reconcilePending(jobs) {
 
 // Never repeat a POST after a lost reply. A missing row may simply mean
 // the first request is still starting, so keep its reservation and files.
-async function dispatchToHub({ key = randomUUID(), cwd, isolation, worktree, dropWorktree, origin, allowConcurrent, previous }, post) {
+async function dispatchToHub({ key = randomUUID(), cwd, isolation, worktree, dropWorktree, origin, allowConcurrent, previous, role }, post) {
   const managed = isolation === 'worktree' || hubManagesCwdLocks();
   let lock, sent;
   try {
@@ -328,7 +329,7 @@ async function dispatchToHub({ key = randomUUID(), cwd, isolation, worktree, dro
         continueFrom: previous?.workspaceHeld ? previous.id : undefined,
       });
     }
-    sent = post({ idempotency_key: key, ...(managed ? { manage_lock: true } : {}) });
+    sent = post({ idempotency_key: key, ...(managed ? { manage_lock: true } : {}), ...(role && { role }) });
   } catch (err) {
     // Local validation or lock acquisition failed before the POST.
     lock?.release();
@@ -336,13 +337,13 @@ async function dispatchToHub({ key = randomUUID(), cwd, isolation, worktree, dro
     if (err instanceof CwdLockError) return { failure: { error: err.message, rejected_by: 'cwd-lock', holder: err.holder } };
     return { failure: { error: err.message } };
   }
-  const request = { key, cwd, isolation, worktree, dropWorktree, origin, previousId: previous?.id, lock };
+  const request = { key, cwd, isolation, worktree, dropWorktree, origin, previousId: previous?.id, role, lock };
   let job;
   try {
     job = await sent;
     if (!job?.id) throw new Error('hub returned no job id');
     // Older hubs compared the key alone, even across different parents.
-    if (!sameParent(job, request.previousId)) throw Object.assign(new Error(keyConflict.error), { status: 409 });
+    if (!sameDispatch(job, request.previousId, role)) throw Object.assign(new Error(keyConflict.error), { status: 409, rejected_by: 'idempotency_key' });
   } catch (err) {
     const failure = dispatchFailure(err, { idempotencyKey: key });
     if (failure.rejected) {
@@ -355,6 +356,7 @@ async function dispatchToHub({ key = randomUUID(), cwd, isolation, worktree, dro
     if (!job?.id) {
       request.view = {
         ...failure, kind: 'pending-dispatch', status: 'unknown', cwd, worktree, continued_from: previous?.id,
+        ...(previous && { role: role ?? previous.role ?? 'developer' }),
         error: `Dispatch outcome unknown: ${failure.error}`,
         hint: 'Do not resubmit. Check dsh_worker_status. Only after confirming no job started, pass its idempotency_key as release_pending to dsh_worker_status. Any worktree is kept.',
       };
@@ -1015,14 +1017,15 @@ server.registerTool('dsh_worker_continue', {
     job_id: z.string(),
     text: z.string().min(1),
     timeout_seconds: z.number().int().positive().max(7200).optional(),
-    idempotency_key: idempotencyKeySchema.describe('Retry the same continuation with the same job_id and key. Use a new key for each new instruction.'),
+    role: roleSchema.describe('Omit to inherit the parent role. Choose reviewer for read-only work. An explicit developer request from a reviewer requires an already authorized writable session on the same host and never grants new permissions.'),
+    idempotency_key: idempotencyKeySchema.describe('Retry with the same job_id, role and key. Use a new key for a new instruction or role change.'),
   },
-}, async ({ job_id, text: instruction, timeout_seconds, idempotency_key }) => {
+}, async ({ job_id, text: instruction, timeout_seconds, idempotency_key, role }) => {
   if (!sessionConfig.enabled) return dispatchDisabled();
   if (!job_id.startsWith('hub-')) return text({ error: 'continuing is only supported for hub jobs' });
   try {
     if (idempotency_key !== undefined) {
-      const prior = await findIdempotentJob(idempotency_key, { previousId: job_id });
+      const prior = await findIdempotentJob(idempotency_key, { previousId: job_id, role });
       if (prior) return text(prior);
     } else {
       // Without a key the parent is the only way to recognize a lost receipt.
@@ -1048,9 +1051,13 @@ server.registerTool('dsh_worker_continue', {
     if (before?.status === 'running') return text({ error: 'worker is running: use dsh_worker_message to steer it' });
     if (before?.disposing) return text({ error: 'worker is still disposing' });
     if (!before?.cwd || before.id !== job_id) return text({ error: fromHistory ? 'the historical job has no recorded workspace; cannot reserve its cwd' : 'hub did not identify the worker workspace' });
+    // Older Hubs silently ignore a role change, including a request for read-only review.
+    if (role && role !== (before.role ?? 'developer') && !hubSupportsContinueRole()) {
+      return text({ error: 'This Hub cannot change a continuation role. Update the adapter and restart DSH.', rejected_by: 'role' });
+    }
     const cwd = resolveWorkerCwd(before.cwd);
     const { job, failure } = await dispatchToHub({
-      cwd, previous: before, key: idempotency_key ?? `continue-${randomUUID()}`,
+      cwd, previous: before, role, key: idempotency_key ?? `continue-${randomUUID()}`,
     }, (options) => hub.continue(job_id, instruction, timeout_seconds, options));
     return text(failure ?? job);
   } catch (err) { return text({ error: err?.message ?? String(err) }); }

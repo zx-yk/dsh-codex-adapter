@@ -6,7 +6,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { MCP_VERSION } from '../runtime-version.mjs';
 import { installedVersion, fetchUpdateStatus } from '../update-center.mjs';
 import { homedir } from 'node:os';
 import { isAbsoluteCwd, canonicalCwd } from '../paths.mjs';
@@ -22,6 +21,8 @@ import { createWorkflowStore } from '../workflows.mjs';
 import { createCheckpoint, restoreCheckpoint, listCheckpoints, getCheckpoint, removeCheckpoint, cleanupOldCheckpoints } from '../checkpoints.mjs';
 import { registerExtraRoutes } from '../hub-extras.mjs';
 
+// DSH can reload this entry while keeping unchanged dependencies cached.
+const HUB_VERSION = installedVersion();
 
 /** One readable line per session event, kept in a small per-job ring so a
  *  caller can follow tool calls and commands without reading the transcript. */
@@ -200,6 +201,44 @@ function desktopAgentFor(ctx, { sessionId, cwd }) {
 }
 
 const REVIEWER_TOOLS = { deny: ['write', 'edit', 'apply_patch', 'str_replace_editor'] };
+
+function workerRole(role = 'developer') {
+  if (role !== 'developer' && role !== 'reviewer') throw new Error('role must be developer | reviewer');
+  return role;
+}
+
+// A continuation can use rights already granted in DSH. It cannot lift a
+// read-only sandbox or restore tools hidden by the host.
+function requireWritableSession(agent) {
+  const { ctx, session } = agent;
+  const mode = ctx.get('sandboxPolicy')?.resolve({ session }).mode;
+  const writable = mode === 'workspace-write' || mode === 'danger-full-access';
+  if (!writable || !REVIEWER_TOOLS.deny.some(name => ctx.tools?.getRegistration?.(name, agent))) {
+    throw Object.assign(new Error('DSH session is read-only or has no write tools. No message sent. Use a separate authorized developer job.'), { status: 409 });
+  }
+}
+
+// A background continuation must not fall back to controlling the user's desktop.
+// Scope the tool mask to our turn so manual prompts keep their own settings.
+function restrictContinuation({ ctx, session }, role, off) {
+  const deny = ['cua_run_code'];
+  if (role === 'reviewer') deny.push(...REVIEWER_TOOLS.deny);
+  if (ctx?.tools?.restrict) off.push(ctx.tools.restrict({ deny }));
+  // restrict() filters inherited tools. DSH may register Computer Use on
+  // the agent itself, where only an execution guard can block it.
+  if (ctx?.tools?.guard) off.push(ctx.tools.guard(({ name }) =>
+    deny.includes(name) ? `${name} is unavailable during this background ${role} turn` : undefined));
+  if (role !== 'reviewer') return;
+  const policy = ctx.get('sandboxPolicy');
+  const mode = policy?.resolve({ session }).mode;
+  if (!mode || !ctx.tools?.restrict) throw new Error('cannot enforce read-only review on this session');
+  if (mode !== 'read-only') {
+    session.append('sandbox/mode', { mode: 'read-only' });
+    off.push(() => {
+      if (policy.resolve({ session }).mode === 'read-only') session.append('sandbox/mode', { mode });
+    });
+  }
+}
 const sentByAdapter = message => message.source?.kind === 'dsh-adapter-orchestrator';
 
 // A borrowed inbox also contains desktop input and host notifications. Expose
@@ -788,11 +827,12 @@ export class WorkerRegistry {
 
   // The live and saved indexes share one key space. A continuation is a
   // retry only for the same parent. Only ordinary dispatches use starting.
-  priorDispatch(key, previousId = null) {
+  priorDispatch(key, previousId = null, role) {
     if (key === undefined) return;
     if (typeof key !== 'string' || key.trim() === '' || key.length > 200) throw new Error('idempotency_key must be a non-empty string up to 200 chars');
     const job = this.jobs.get(this.idempotency.get(key)) ?? archivedJob(readHistoryByKey(key));
-    if ((job && (job.continued_from ?? null) !== previousId) || (previousId && this.starting.has(key))) {
+    if ((job && ((job.continued_from ?? null) !== previousId || (role !== undefined && (job.role ?? 'developer') !== role)))
+      || (previousId && this.starting.has(key))) {
       throw Object.assign(new Error('idempotency_key belongs to another dispatch'), { status: 409 });
     }
     return job;
@@ -828,10 +868,7 @@ export class WorkerRegistry {
     // Worker role: 'developer' (default, full tools) or 'reviewer' (read-only).
     // A reviewer runs under the host's own read-only sandbox plus a tool mask,
     // so "read-only fan-out" is enforced instead of merely suggested.
-    if (roleRaw !== undefined && roleRaw !== 'developer' && roleRaw !== 'reviewer') {
-      throw new Error('role must be developer | reviewer');
-    }
-    const role = roleRaw === 'reviewer' ? 'reviewer' : 'developer';
+    const role = workerRole(roleRaw);
     // allow_concurrent_cwd is documented as read-only fan-out, but nothing
     // enforced it: a developer with allow_concurrent_cwd: true was admitted
     // alongside a writer and could corrupt the same tree. Fail closed unless
@@ -1410,8 +1447,9 @@ export class WorkerRegistry {
   }
 
   /** Continue a settled hub job in the same worker session. */
-  async continueJob(id, text, { timeout_seconds, manage_lock, idempotency_key } = {}) {
-    const existing = this.priorDispatch(idempotency_key, id);
+  async continueJob(id, text, { timeout_seconds, manage_lock, idempotency_key, role } = {}) {
+    if (role !== undefined) workerRole(role);
+    const existing = this.priorDispatch(idempotency_key, id, role);
     if (existing) return existing;
     let previous = this.jobs.get(id);
     if (!previous) {
@@ -1425,24 +1463,28 @@ export class WorkerRegistry {
     if (typeof text !== 'string' || text.trim() === '') throw new Error('text must be non-empty');
     previous.continueOpen = true;
     try {
-      return await this.startContinuation(previous, text, timeout_seconds, manage_lock, idempotency_key);
+      return await this.startContinuation(previous, text, timeout_seconds, manage_lock, idempotency_key, role);
     } catch (err) {
       previous.continueOpen = false;
       throw err;
     }
   }
 
-  async startContinuation(previous, text, timeoutSeconds, manageLock = previous.manageLock, idempotencyKey) {
+  async startContinuation(previous, text, timeoutSeconds, manageLock = previous.manageLock, idempotencyKey, requestedRole) {
     // An older job id can point to a session kept warm by a later turn.
     const owner = this.sessionJobs.get(previous.sessionId) ?? previous;
     if (owner.status === 'running' || owner._cancelling || owner.disposing) {
       throw new Error(`session ${previous.sessionId} is already running as job ${owner.id}`);
     }
     let desktop = owner.handle ? undefined : desktopAgentFor(this.ctx, previous);
+    const role = requestedRole ?? previous.role ?? 'developer';
+    const needsWrite = requestedRole === 'developer' || (role === 'developer' && owner.role === 'reviewer');
+    const active = desktop ?? owner.handle?.agent;
+    if (needsWrite && active) requireWritableSession(active);
     const newId = `hub-${this.nextId++}-${process.pid.toString(36)}-${Date.now().toString(36)}`;
     const timeout = Number(timeoutSeconds) > 0 ? Number(timeoutSeconds) : (Number(previous.timeoutSeconds) > 0 ? Number(previous.timeoutSeconds) : 1800);
     const job = {
-      title: taskTitle(text), project: previous.project, manageLock, idempotencyKey,
+      title: taskTitle(text), project: previous.project, manageLock: needsWrite || manageLock, idempotencyKey,
       id: newId, sessionId: previous.sessionId, tier: previous.tier, model: previous.model, provider: previous.provider,
       effort: previous.effort, task: text, source: previous.source, cwd: previous.cwd, mode: 'hub',
       status: 'running', turn: 0, step: 0, currentTool: null, toolCalls: 0,
@@ -1451,7 +1493,7 @@ export class WorkerRegistry {
       events: [], eventSeq: 0, disposing: false, continued_from: previous.id,
       singleProject: previous.singleProject,
       messages: { delivered: 0, pending: 0, refused: 0 }, messageLog: [], texts: [],
-      ...(previous.role === undefined ? {} : { role: previous.role }),
+      role,
       ...(previous.worktree === undefined ? {} : { worktree: previous.worktree }),
       ...(previous.budget === undefined ? {} : { budget: previous.budget }),
     };
@@ -1476,7 +1518,13 @@ export class WorkerRegistry {
             setup: async (agentCtx, agent) => {
               installModelSelection(agentCtx, { current: { provider: previous.provider, model: previous.model, reasoningEffort: previous.effort }, assembled: undefined });
               recordModelSelection(agent, { provider: previous.provider, model: previous.model, ...(previous.effort === undefined ? {} : { reasoningEffort: previous.effort }) });
-              if (previous.role === 'reviewer') this.applyReviewerPolicy(agentCtx, agent);
+              // agents.resume restores the transcript. The caller mounts the
+              // session's tool preset, just as the DSH session controller does.
+              const presets = this.ctx.get('agentPresets');
+              if (presets) {
+                const saved = presets.presetForSession?.(agent.session) ?? agent.session.header?.agentPreset;
+                await presets.mount(agentCtx, (await presets.resolve(saved)).id);
+              }
               installWorkerQuestionHandoff(agentCtx, job, target => this.workspaceChanged(target), () => this.sessionJobs.get(previous.sessionId) ?? job);
               this.attachMessageTracking(agentCtx, job);
               agentCtx.on('session/event', (_session, event) => this.trackEvent(previous.sessionId, event));
@@ -1495,6 +1543,7 @@ export class WorkerRegistry {
           if (err.name !== 'SessionAlreadyOwnedError') throw err;
           desktop = desktopAgentFor(this.ctx, previous);
           if (!desktop) throw new Error(`DSH session ${previous.sessionId} is held outside this Hub. Release it in its owner before continuing. No message sent.`);
+          if (needsWrite) requireWritableSession(desktop);
         }
       }
       if (desktop) {
@@ -1505,24 +1554,30 @@ export class WorkerRegistry {
         await this.ctx.sessions.flush(desktop.session);
       } else {
         // Restore the checkout before message() can queue another turn.
-        if (job.singleProject && job.status === 'running') {
-          try { await setTaskDirectory(handle.agent.ctx, handle.agent, job.cwd); }
-          catch (err) {
-            try { await handle.dispose(); } catch {}
-            throw err;
-          }
-        }
-        job.handle = handle;
         try {
-          const approval = this.ctx.get?.('approval') ?? this.ctx.approval;
-          approval?.setPolicy?.(handle.agent, 'never');
-        } catch { /* older hosts */ }
-        if (job.status !== 'running') { await handle.dispose().catch(() => {}); job.handle = null; return; }
-        await handle.agent.whenIdle();
-        if (job.status !== 'running') return;
-        handle.agent.followup(userMessage(text));
-        await handle.agent.whenIdle();
-        await this.awaitRedirects(job, handle);
+          if (needsWrite && !oldHandle) requireWritableSession(handle.agent);
+          if (job.singleProject && job.status === 'running') await setTaskDirectory(handle.agent.ctx, handle.agent, job.cwd);
+        } catch (err) {
+          try { await handle.dispose(); } catch {}
+          throw err;
+        }
+        if (job.status !== 'running') { await handle.dispose().catch(() => {}); return; }
+        job.handle = handle;
+        const off = [];
+        try {
+          restrictContinuation(handle.agent, role, off);
+          if (!needsWrite) {
+            const approval = this.ctx.get?.('approval') ?? this.ctx.approval;
+            approval?.setPolicy?.(handle.agent, 'never');
+          }
+          await handle.agent.whenIdle();
+          if (job.status !== 'running') return;
+          handle.agent.followup(userMessage(text));
+          await handle.agent.whenIdle();
+          await this.awaitRedirects(job, handle);
+        } finally {
+          for (const remove of off.reverse()) remove();
+        }
       }
       if (job.status === 'running') {
         job.result = job.lastText ?? '';
@@ -1583,18 +1638,7 @@ export class WorkerRegistry {
       },
     };
     try {
-      if (job.role === 'reviewer') {
-        const policy = ctx.get('sandboxPolicy');
-        const mode = policy?.resolve({ session }).mode;
-        if (!mode) throw new Error('cannot enforce read-only review on this desktop session');
-        off.push(ctx.tools.restrict(REVIEWER_TOOLS));
-        if (mode !== 'read-only') {
-          session.append('sandbox/mode', { mode: 'read-only' });
-          off.push(() => {
-            if (policy.resolve({ session }).mode === 'read-only') session.append('sandbox/mode', { mode });
-          });
-        }
-      }
+      restrictContinuation(agent, job.role, off);
       off.push(...this.attachMessageTracking(ctx, job));
       off.push(installWorkerQuestionHandoff(ctx, job, target => this.workspaceChanged(target)));
       off.push(ctx.on('agent/error', ({ error }) => {
@@ -2221,7 +2265,7 @@ export async function apply(ctx) {
         const version = req.headers?.['x-dsh-adapter-version'];
         const pid = parsePid(req.headers?.['x-dsh-adapter-pid']);
         if (pid && typeof version === 'string') mcpVersions.set(pid, version);
-        return sendJson(res, 200, { ok: true, service: 'dsh-adapter-hub', version: MCP_VERSION, manages_cwd_locks: true, manages_worktrees: true });
+        return sendJson(res, 200, { ok: true, service: 'dsh-adapter-hub', version: HUB_VERSION, manages_cwd_locks: true, manages_worktrees: true, supports_continue_role: true });
       },
     }));
 
@@ -2816,7 +2860,7 @@ export async function apply(ctx) {
           const { providers, bindings } = await diagnoseBindings(ctx.llm, cfg);
           return sendJson(res, 200, {
             ok: true,
-            versions: { installed: installedVersion(), hub: MCP_VERSION, mcp: [...new Set(mcpVersions.values())], latest: update?.latest ?? null },
+            versions: { installed: installedVersion(), hub: HUB_VERSION, mcp: [...new Set(mcpVersions.values())], latest: update?.latest ?? null },
             providers, bindings, queued: hub.waiting.size,
             hub_url: cfg.hub_url,
             mode: cfg.mode,

@@ -36,7 +36,10 @@ function desktop(t, { race = false, role = 'reviewer' } = {}) {
     workingDirectory: { get: s => s === session && cwd, set: () => calls.push('moved') },
     approval: { setPolicy: () => calls.push('approval') },
     sandboxPolicy: { resolve: ({ session: s }) => s === session && { mode } },
-    tools: { restrict({ deny }) { denied = deny; return () => { denied = []; }; } },
+    tools: {
+      getRegistration: name => name === 'apply_patch' && !denied.includes(name),
+      restrict({ deny }) { denied = deny; return () => { denied = []; }; },
+    },
   };
   const ctx = {
     ...services, get: name => ctx[name], sessions: { flush: async () => {} },
@@ -108,6 +111,88 @@ test('an idle desktop-owned reviewer resumes twice from history and leaves the d
   assert.deepEqual(calls, []);
 });
 
+test('an explicitly authorized continuation uses the current tools and keeps the original review read-only', async t => {
+  const { hub, parent, run, calls, sent, released } = desktop(t);
+  const options = { role: 'developer', idempotency_key: 'write-once' };
+  const write = await hub.continueJob(parent.id, 'apply the change', options);
+  assert.equal(hub.view(write).holds_lock, true);
+  assert.equal(write.sessionId, parent.sessionId);
+  await write.promise;
+  assert.equal(write.status, 'done', write.error);
+  assert.equal(readHistoryRecord(write.id).role, 'developer');
+  assert.equal(readHistoryRecord(parent.id).role, 'reviewer');
+  assert.equal((await hub.continueJob(parent.id, 'retry', options)).id, write.id);
+  const differentRole = () => hub.continueJob(parent.id, 'another instruction', { ...options, role: 'reviewer' });
+  await assert.rejects(differentRole(), { status: 409 });
+  const review = await hub.continueJob(write.id, 'check my work', { role: 'reviewer', manage_lock: true });
+  await review.promise;
+  const inherited = await run('original review');
+  await inherited.promise;
+  assert.deepEqual(sent.map(s => s.mode), ['danger-full-access', 'read-only', 'read-only']);
+  assert.deepEqual(sent[0].denied, ['cua_run_code']);
+  assert.ok(sent.every(s => s.denied.includes('cua_run_code')));
+  assert.ok(sent.slice(1).every(s => s.denied.includes('apply_patch')));
+  assert.deepEqual(calls, []);
+  // The role is part of the receipt after eviction as well.
+  hub.jobs.delete(write.id);
+  hub.idempotency.clear();
+  await assert.rejects(differentRole(), { status: 409 });
+  assert.equal((await hub.continueJob(parent.id, 'retry', options)).id, write.id);
+  released();
+});
+
+test('an agent-local Computer Use registration is blocked only during the adapter turn', async t => {
+  const { agent, hub, parent, released } = desktop(t);
+  let check;
+  agent.ctx.tools.guard = fn => { check = fn; return () => { check = undefined; }; };
+  const send = agent.followup;
+  for (const role of ['developer', 'reviewer']) {
+    agent.followup = message => {
+      assert.match(check({ name: 'cua_run_code' }), /unavailable/);
+      assert.equal(check({ name: 'read' }), undefined);
+      assert.equal(!!check({ name: 'edit' }), role === 'reviewer');
+      send(message);
+    };
+    const job = await hub.continueJob(parent.id, 'no desktop', { role, manage_lock: true });
+    await job.promise;
+    assert.equal(job.status, 'done', job.error);
+    assert.equal(check, undefined);
+    released();
+  }
+});
+
+test('a developer request cannot grant writes, run beside a writer or bypass role validation', async t => {
+  const { hub, parent, agent, calls, sent, released } = desktop(t);
+  const run = role => hub.continueJob(parent.id, 'try writing', { role });
+  for (const role of [null, 'root', '']) await assert.rejects(run(role), /role must be/);
+  agent.session.append('sandbox/mode', { mode: 'read-only' });
+  await assert.rejects(run('developer'), /read-only/);
+  agent.session.append('sandbox/mode', { mode: 'workspace-write' });
+  const restore = agent.ctx.tools.restrict({ deny: ['apply_patch'] });
+  await assert.rejects(run('developer'), /write tools/);
+  restore();
+  assert.equal(hub.jobs.size, 0);
+  hub.jobs.set('writer', { id: 'writer', cwd, status: 'running' });
+  await assert.rejects(run('developer'), /held by running job writer/);
+  hub.jobs.delete('writer');
+  assert.deepEqual(calls, []);
+  assert.deepEqual(sent, []);
+  agent.session.append('sandbox/mode', { mode: 'danger-full-access' });
+  released();
+});
+
+test('a read-only desktop that takes ownership during resume receives no developer message', async t => {
+  const { hub, parent, agent, calls, sent } = desktop(t, { race: true });
+  agent.session.append('sandbox/mode', { mode: 'read-only' });
+  const job = await hub.continueJob(parent.id, 'do not write', { role: 'developer' });
+  await job.promise;
+  assert.equal(job.status, 'failed');
+  assert.match(job.error, /read-only/);
+  assert.equal(hub.view(job).holds_lock, false);
+  assert.deepEqual(calls, ['resume']);
+  assert.deepEqual(sent, []);
+});
+
 test('a desktop writer published during resume is reused after SessionAlreadyOwnedError', async t => {
   const { run, calls, sent, released } = desktop(t, { race: true, role: 'developer' });
   const job = await run('raced');
@@ -115,7 +200,7 @@ test('a desktop writer published during resume is reused after SessionAlreadyOwn
   assert.equal(job.status, 'done', job.error);
   assert.equal(job.result, 'reply raced');
   assert.deepEqual(calls, ['resume']);
-  assert.deepEqual(sent, [{ text: 'raced', mode: 'danger-full-access', denied: [] }]);
+  assert.deepEqual(sent, [{ text: 'raced', mode: 'danger-full-access', denied: ['cua_run_code'] }]);
   released();
 });
 

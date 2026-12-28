@@ -228,6 +228,26 @@ Hosts without the service report `available: false` with a reason.
 After a job settles, its live agent is kept for `idle_release_seconds`
 (default 300). `dsh_worker_continue` reuses it while it is warm.
 
+By default a continuation inherits the role of the job you name. To implement
+an approved change after a review, use the same session without typing into
+the desktop. For example, call `dsh_worker_continue` with
+
+```json
+{ "job_id": "hub-…", "role": "developer", "text": "Apply the approved fix and run its tests.", "idempotency_key": "fix-17" }
+```
+
+The session must already allow writes and expose a write tool. A native
+read-only session stays read-only. Use a separate authorized developer job
+if needed. An explicit `reviewer` temporarily restricts the turn. The new job
+records its role and the parent keeps its own. Reuse the same key for a retry
+and choose a new key for a new instruction or role. Both the MCP server and
+Hub must support role changes.
+
+Cold resumes reload the session's DSH tool preset. The Hub blocks
+`cua_run_code` during a continuation, including reviews. DSH may still list
+this tool when it is registered directly on the agent. The execution guard
+ends with the turn and leaves manual desktop prompts unchanged.
+
 - Warm: no new session; the original agent's context is intact.
 - Desktop: opening an old conversation in DSH can keep its writer alive even
   between turns. When the same host has the session open and idle in the
